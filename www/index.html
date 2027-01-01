@@ -967,7 +967,25 @@
 
   <div id="toast"></div>
 
-  <script>
+  <style>
+.feed-grid,#homeFeed,#filesList,#searchResults,#playerUpNext{grid-template-columns:minmax(0,1fr)}
+.v-card{min-width:0;max-width:100%;content-visibility:auto;contain-intrinsic-size:auto 290px}
+.v-thumb,.v-meta,.v-art{min-width:0;max-width:100%;overflow:hidden}
+.v-art-title{overflow:hidden;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow-wrap:anywhere}
+@media(min-width:700px){.feed-grid{grid-template-columns:repeat(auto-fill,minmax(300px,1fr))}}
+.more-btn{display:block;width:100%;padding:14px;border:0;border-radius:24px;background:#8883;color:inherit;font-weight:700}
+</style>
+<script>
+const pageSize = { l: 20, s: 20 };
+const more = new IntersectionObserver(es => es.forEach(e => { if (e.isIntersecting) e.target.click(); }), { rootMargin: '600px' });
+function page(list, k) {
+  const html = list.slice(0, pageSize[k]).map(renderCardHtml).join('');
+  if (list.length <= pageSize[k]) return html;
+  setTimeout(() => document.querySelectorAll('.more-btn').forEach(b => more.observe(b)));
+  return html + `<button class="more-btn" onclick="pageSize.${k}+=20; ${k === 's' ? 'renderSearch()' : 'renderHome(); renderFiles()'}">Aur dikhayein</button>`;
+}
+</script>
+<script>
     /* =========================================================================
        1. SAFE STORAGE & CRASH-PROOF HELPERS
     ========================================================================= */
@@ -1178,7 +1196,7 @@
       const feed = document.getElementById('homeFeed');
       if (feed) {
         feed.innerHTML = list.length
-          ? list.map(renderCardHtml).join('')
+          ? page(list, 'l')
           : `<div style="padding:36px 16px;text-align:center;color:var(--text-dim);font-size:14px">No videos here yet. Tap <strong>+</strong> above to add local files or open <strong>Repos</strong>.</div>`;
       }
     }
@@ -1203,7 +1221,7 @@
       if (!res) return;
       const matches = q ? state.items.filter(it => (it.title + ' ' + it.folder + ' ' + it.format).toLowerCase().includes(q)) : state.items.slice(0, 6);
       res.innerHTML = matches.length
-        ? matches.map(renderCardHtml).join('')
+        ? page(matches, 's')
         : `<div style="padding:30px;text-align:center;color:var(--text-dim)">No matches for "${esc(q)}"</div>`;
     }
     function applyRecentSearch(term) {
@@ -1240,7 +1258,7 @@
       const out = document.getElementById('filesList');
       if (out) {
         out.innerHTML = list.length
-          ? list.map(renderCardHtml).join('')
+          ? page(list, 'l')
           : `<div style="padding:32px 16px;text-align:center;color:var(--text-dim);font-size:13.5px">Tap <strong>Scan Phone</strong>, <strong>+ Add Media</strong>, or <strong>Browse (*/*)</strong> to play MP4, MKV, 4K, MP3, FLAC &amp; Opus files.</div>`;
       }
     }
@@ -2375,9 +2393,20 @@ body.fs .bottom-nav,body.fs #miniPlayer{display:none!important}
 
   const scanned = window.onLocalMediaScanned;
   window.onLocalMediaScanned = json => {
-    scanned(json);
-    state.items.forEach(i => { if (String(i.id).startsWith('ms-')) i.id = 'ms-' + i.url; });
+    const list = JSON.parse(json).reverse();
+    list.forEach(m => m.name = m.name.replace(/\.[^.]+$/, '') + (m.name.match(/\.[^.]+$/) || [''])[0]);
+    scanned(JSON.stringify(list));
+    state.items.forEach(i => { if (String(i.id).startsWith('ms-')) { i.id = 'ms-' + i.url.split('/').slice(-3).join('/'); i.title = i.title.replace(/\.[^.]+$/, ''); } });
     renderHome(); renderFiles(); renderYou();
+  };
+  const local = u => String(u).startsWith('http://127.0.0.1:');
+  const cross = isCrossOrigin;
+  isCrossOrigin = u => !local(u) && cross(u);
+  const play = playById;
+  playById = id => {
+    const it = state.items.find(i => i.id === id);
+    if (it && local(it.url)) video.crossOrigin = 'anonymous'; else video.removeAttribute('crossorigin');
+    play(id);
   };
   pull();
   scanPhoneMedia(); // app khulte hi auto scan
