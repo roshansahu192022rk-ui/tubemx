@@ -51,6 +51,7 @@ import android.widget.FrameLayout;
 
 import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.C;
+import androidx.media3.common.Format;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.PlaybackException;
@@ -62,10 +63,11 @@ import androidx.media3.common.text.CueGroup;
 import androidx.media3.datasource.DefaultDataSource;
 import androidx.media3.datasource.DefaultHttpDataSource;
 import androidx.media3.exoplayer.DefaultLoadControl;
-import androidx.media3.exoplayer.upstream.DefaultAllocator;
 import androidx.media3.exoplayer.DefaultRenderersFactory;
 import androidx.media3.exoplayer.ExoPlayer;
+import androidx.media3.exoplayer.SeekParameters;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
+import androidx.media3.exoplayer.upstream.DefaultAllocator;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -90,28 +92,33 @@ import java.util.Collections;
 import java.util.Enumeration;
 import java.util.List;
 import java.util.Locale;
+import java.util.Random;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
-// CineGlass Pro v16 — Play Store-Ready Open-Source Media Engine
-// - Service-Owned Media3 ExoPlayer + Jellyfin FFmpeg (4K60 Async MediaCodec + Hi-Res Audio)
-// - Native LAN / Emby / Jellyfin / DLNA Subnet Scanner + Direct Streaming
-// - Spatial 3D Surround / Theater / Dialogue / Bass DSP + 200% LoudnessEnhancer
-// - True Background Play, Lock-Screen MediaSession, Earbuds Controls & Private Vault Mode
+// CineGlass Pro v19 — Butter-Smooth 4K60 Media3 + FFmpeg + 8-Profile Audio Format DSP Engine
+// - Zero-Lag 4K60 Pipeline: 64MB Capped LoadControl + CLOSEST_SYNC Seeking + Sleep WebView during playback
+// - 8 Audio Profiles: Auto Smart-Match, Hi-Res Lossless, Dolby Atmos 3D, Dolby Digital Theater,
+//   AAC Studio Enhancer, Opus/MP3 Clarity Upscaler, Dialogue Clarity & Deep Bass Studio
+// - Smart Call-Recording Filter so Music Library & Continue Playing Queue stay 100% pure songs
+// - Native Shuffle, Repeat, Autoplay & Live LAN/Emby Scanner
 public class MainActivity extends Activity {
     public static final String ACTION_MEDIA_CMD = "com.cineglass.player.MEDIA_CMD";
     public static final String EXTRA_CMD = "cmd";
     private static final int REQ_FILE_PICKER = 1;
 
-    // Audio Enhancement Modes (Trademark-Clean for Play Store)
-    public static final int FX_OFF = 0;           // Lossless Direct (Bit-Clean)
-    public static final int FX_SPATIAL_3D = 1;    // Spatial 3D Surround
-    public static final int FX_THEATER = 2;       // Theater Digital Surround
-    public static final int FX_VOCAL_DIALOG = 3;  // Dialogue Boost
-    public static final int FX_BASS_STUDIO = 4;   // Deep Bass Studio
+    // 8 Dedicated Audio Codec & Enhancement Profiles
+    public static final int FX_AUTO = 0;           // Auto Smart-Match (Adapts to FLAC/Dolby/AAC/Opus/MP3)
+    public static final int FX_LOSSLESS = 1;       // Hi-Res Lossless Direct (FLAC / ALAC / WAV)
+    public static final int FX_DOLBY_ATMOS = 2;    // Dolby Atmos • Spatial 3D
+    public static final int FX_DOLBY_DIGITAL = 3;  // Dolby Digital • Theater (AC3 / E-AC3 / DTS)
+    public static final int FX_AAC_STUDIO = 4;     // AAC Studio Enhancer (AAC / M4A)
+    public static final int FX_OPUS_UPSCALE = 5;   // Opus / MP3 Clarity Upscaler (Opus / OGG / MP3)
+    public static final int FX_VOCAL_DIALOG = 6;   // Dialogue Clarity
+    public static final int FX_BASS_STUDIO = 7;    // Deep Bass Studio
 
     public static class QueueTrack {
         public String id, url, title, artist, folder, format, thumb;
@@ -145,8 +152,12 @@ public class MainActivity extends Activity {
     public static volatile boolean sharedBgPlay = true;
     public static volatile boolean sharedAutoPip = true;
     public static volatile boolean sharedPreferFfmpeg = false;
+    public static volatile boolean sharedShuffle = false;
+    public static volatile boolean sharedAutoplay = true;
+    public static volatile int sharedRepeatMode = Player.REPEAT_MODE_OFF;
     public static volatile int sharedSkipSec = 10;
-    public static volatile int sharedFxMode = FX_OFF;
+    public static volatile int sharedFxMode = FX_AUTO;
+    public static volatile int sharedEffectiveFxMode = FX_LOSSLESS;
     public static volatile int sharedVolBoostPct = 100;
     public static volatile float sharedSpeed = 1f;
     public static volatile int sharedVideoW = 16;
@@ -160,12 +171,27 @@ public class MainActivity extends Activity {
 
     private static final Handler mainHandler = new Handler(Looper.getMainLooper());
     private static final ExecutorService sharedPool = Executors.newCachedThreadPool();
+    private static final Random rnd = new Random();
 
     public static void setUiListener(PlayerUiListener listener) { activeUiListener = listener; }
     public static void clearUiListener(PlayerUiListener listener) { if (activeUiListener == listener) activeUiListener = null; }
     public static MediaPlaybackService getService() { return activeService; }
 
-    public static void notifyWebState() {
+    public static int resolveEffectiveFx(Format af, int requestedMode) {
+        if (requestedMode != FX_AUTO) return requestedMode;
+        if (af == null || af.sampleMimeType == null) return FX_LOSSLESS;
+        String m = af.sampleMimeType.toLowerCase(Locale.ROOT);
+        if (m.contains("eac3-joc")) return FX_DOLBY_ATMOS;
+        if (m.contains("ac3") || m.contains("eac3") || m.contains("dts") || m.contains("truehd")) return FX_DOLBY_DIGITAL;
+        if (m.contains("flac") || m.contains("alac") || m.contains("raw") || m.contains("wav") || m.contains("pcm")) return FX_LOSSLESS;
+        if (m.contains("mp4a") || m.contains("aac")) return FX_AAC_STUDIO;
+        if (m.contains("opus") || m.contains("vorbis") || m.contains("ogg") || m.contains("mpeg")) return FX_OPUS_UPSCALE;
+        return FX_LOSSLESS;
+    }
+
+    public static void notifyWebState(boolean forceEvenIfPlayerVisible) {
+        // Keep Chromium WebView 100% asleep during 4K60 foreground video playback!
+        if (!forceEvenIfPlayerVisible && activeUiListener != null) return;
         MainActivity act = activeMain;
         if (act == null || act.web == null) return;
         ExoPlayer p = sharedPlayer;
@@ -220,9 +246,14 @@ public class MainActivity extends Activity {
             }
         }
 
+        long resumeMs = Math.max(0L, Math.round(resumeSec * 1000.0));
+        MediaPlaybackService existingSvc = activeService;
+        if (existingSvc != null) {
+            existingSvc.prepareCurrentMedia(resumeMs);
+        }
         Intent svc = new Intent(ctx, MediaPlaybackService.class);
-        svc.setAction("PLAY_TRACK");
-        svc.putExtra("resumeMs", Math.max(0L, Math.round(resumeSec * 1000.0)));
+        svc.setAction(existingSvc != null ? "ENSURE_FG" : "PLAY_TRACK");
+        svc.putExtra("resumeMs", resumeMs);
         try {
             if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(svc);
             else ctx.startService(svc);
@@ -363,9 +394,6 @@ public class MainActivity extends Activity {
         return null;
     }
 
-    // =========================================================================
-    // NATIVE LOCAL WI-FI / LAN MEDIA SERVER SCANNER (EMBY, JELLYFIN, PLEX, HTTP)
-    // =========================================================================
     private String getLocalWifiIpv4() {
         try {
             Enumeration<NetworkInterface> ifaces = NetworkInterface.getNetworkInterfaces();
@@ -377,9 +405,7 @@ public class MainActivity extends Activity {
                     InetAddress addr = addrs.nextElement();
                     if (addr instanceof Inet4Address && !addr.isLoopbackAddress()) {
                         String ip = addr.getHostAddress();
-                        if (ip != null && (ip.startsWith("192.168.") || ip.startsWith("10.") || ip.startsWith("172."))) {
-                            return ip;
-                        }
+                        if (ip != null && (ip.startsWith("192.168.") || ip.startsWith("10.") || ip.startsWith("172."))) return ip;
                     }
                 }
             }
@@ -392,9 +418,7 @@ public class MainActivity extends Activity {
             String myIp = getLocalWifiIpv4();
             JSONArray found = new JSONArray();
             if (myIp == null) {
-                runOnUiThread(() -> {
-                    if (web != null) web.evaluateJavascript("window.onLanScanResult && window.onLanScanResult('[]','')", null);
-                });
+                runOnUiThread(() -> { if (web != null) web.evaluateJavascript("window.onLanScanResult && window.onLanScanResult('[]','')", null); });
                 return;
             }
             String prefix = myIp.substring(0, myIp.lastIndexOf('.') + 1);
@@ -421,26 +445,17 @@ public class MainActivity extends Activity {
                                     String probed = probeEmbyOrJellyfin(baseUrl);
                                     if (probed != null) svcName = probed;
                                 }
-                                results.add(new JSONObject()
-                                        .put("ip", ip)
-                                        .put("port", pt)
-                                        .put("url", baseUrl)
-                                        .put("name", svcName)
-                                        .put("kind", serverKind));
+                                results.add(new JSONObject().put("ip", ip).put("port", pt).put("url", baseUrl).put("name", svcName).put("kind", serverKind));
                             } catch (Exception ignored) {}
                         }
-                    } finally {
-                        latch.countDown();
-                    }
+                    } finally { latch.countDown(); }
                 });
             }
 
             try { latch.await(8, TimeUnit.SECONDS); } catch (Exception ignored) {}
             scanPool.shutdownNow();
             for (JSONObject o : results) found.put(o);
-
-            String js = "window.onLanScanResult && window.onLanScanResult("
-                    + JSONObject.quote(found.toString()) + "," + JSONObject.quote(myIp) + ")";
+            String js = "window.onLanScanResult && window.onLanScanResult(" + JSONObject.quote(found.toString()) + "," + JSONObject.quote(myIp) + ")";
             runOnUiThread(() -> { if (web != null) web.evaluateJavascript(js, null); });
         });
     }
@@ -457,8 +472,7 @@ public class MainActivity extends Activity {
                 JSONObject info = new JSONObject(sb.toString());
                 String sName = info.optString("ServerName", "");
                 String prod = info.optString("ProductName", "Media Server");
-                if (!sName.isEmpty()) return sName + " (" + prod + ")";
-                return prod;
+                return !sName.isEmpty() ? (sName + " (" + prod + ")") : prod;
             }
             c.disconnect();
         } catch (Exception ignored) {}
@@ -471,9 +485,7 @@ public class MainActivity extends Activity {
     }
 
     private void bars() {
-        int flags = (immersive || videoFull)
-                ? 5894
-                : (View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN);
+        int flags = (immersive || videoFull) ? 5894 : (View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN);
         getWindow().getDecorView().setSystemUiVisibility(flags);
     }
 
@@ -481,13 +493,9 @@ public class MainActivity extends Activity {
         if (customFullView == null) return;
         rootLayout.removeView(customFullView);
         customFullView = null;
-        if (customFullCb != null) {
-            try { customFullCb.onCustomViewHidden(); } catch (Exception ignored) {}
-            customFullCb = null;
-        }
+        if (customFullCb != null) { try { customFullCb.onCustomViewHidden(); } catch (Exception ignored) {} customFullCb = null; }
         setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
-        videoFull = false;
-        bars();
+        videoFull = false; bars();
     }
 
     @Override public void onWindowFocusChanged(boolean focus) { super.onWindowFocusChanged(focus); if (focus) bars(); }
@@ -497,7 +505,7 @@ public class MainActivity extends Activity {
         super.onResume();
         if (web != null) { web.onResume(); web.resumeTimers(); }
         bars();
-        notifyWebState();
+        notifyWebState(true);
     }
 
     @Override
@@ -565,8 +573,7 @@ public class MainActivity extends Activity {
                 if (picker != null) picker.onReceiveValue(null);
                 picker = cb;
                 Intent i = p.createIntent();
-                i.setType("*/*");
-                i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                i.setType("*/*"); i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
                 startActivityForResult(i, REQ_FILE_PICKER);
                 return true;
             }
@@ -609,16 +616,22 @@ public class MainActivity extends Activity {
         picker = null;
     }
 
-    @Override
-    public void onRequestPermissionsResult(int code, String[] names, int[] results) {
-        new Bridge().scanLocalMedia();
-    }
+    @Override public void onRequestPermissionsResult(int code, String[] names, int[] results) { new Bridge().scanLocalMedia(); }
 
     private String fmtBytes(long b) {
         if (b <= 0) return "Local";
         if (b < 1024L * 1024L) return String.format(Locale.US, "%.0f KB", b / 1024.0);
         if (b < 1024L * 1024L * 1024L) return String.format(Locale.US, "%.1f MB", b / (1024.0 * 1024.0));
         return String.format(Locale.US, "%.2f GB", b / (1024.0 * 1024.0 * 1024.0));
+    }
+
+    private boolean isCallRecordingOrVoiceNote(String name, String folder, long durSec) {
+        String n = name != null ? name.toLowerCase(Locale.ROOT) : "";
+        String f = folder != null ? folder.toLowerCase(Locale.ROOT) : "";
+        if (n.startsWith("call ") || n.startsWith("call_") || n.contains("call recording") || n.startsWith("ptt-") || n.startsWith("aud-20")) return true;
+        if (f.contains("call") || f.contains("record") || f.contains("voice") || f.contains("whatsapp voice")
+                || f.contains("whatsapp audio") || f.contains("ringtone") || f.contains("alarm") || f.contains("notification")) return true;
+        return durSec > 0 && durSec < 12;
     }
 
     private void addMedia(JSONArray out, Uri base, String kind) {
@@ -635,11 +648,13 @@ public class MainActivity extends Activity {
                 long sz = c.getLong(3);
                 String folder = c.getString(4);
                 String artist = "";
+                boolean isRec = false;
                 if (isAudio) {
                     String a = c.getString(5);
                     String alb = c.getString(6);
                     if (a != null && !a.isEmpty() && !"<unknown>".equalsIgnoreCase(a)) artist = a;
                     else if (alb != null && !alb.isEmpty() && !"<unknown>".equalsIgnoreCase(alb)) artist = alb;
+                    isRec = isCallRecordingOrVoiceNote(name, folder, durSec);
                 }
                 JSONObject obj = new JSONObject()
                         .put("name", name)
@@ -648,6 +663,7 @@ public class MainActivity extends Activity {
                         .put("sizeBytes", sz)
                         .put("folder", folder != null && !folder.isEmpty() ? folder : "Phone Storage")
                         .put("artist", artist)
+                        .put("isRecording", isRec)
                         .put("type", kind)
                         .put("contentUri", "content://media/external/" + kind + "/media/" + id)
                         .put("url", "http://127.0.0.1:" + port + "/" + key + "/" + kind + "/media/" + id)
@@ -658,7 +674,7 @@ public class MainActivity extends Activity {
     }
 
     // =========================================================================
-    // SERVICE-OWNED MEDIA3 EXOPLAYER + FFMPEG + SPATIAL 3D DSP SERVICE
+    // SERVICE-OWNED MEDIA3 EXOPLAYER + FFMPEG + 8-PROFILE AUDIO DSP SERVICE
     // =========================================================================
     public static class MediaPlaybackService extends Service {
         private static final String CH_ID = "cineglass_playback_ch";
@@ -698,7 +714,7 @@ public class MainActivity extends Activity {
                     if (sharedPlayer != null) {
                         sharedPlayer.seekTo(Math.max(0L, pos));
                         refreshNotification(false);
-                        notifyWebState();
+                        notifyWebState(false);
                     }
                 }
             });
@@ -728,19 +744,17 @@ public class MainActivity extends Activity {
         public void ensureExoPlayer() {
             if (sharedPlayer != null) return;
 
-            // 4K 60fps Butter-Smooth Pipeline:
-            // - Hardware MediaCodec primary + Jellyfin FFmpeg fallback (no forced async override that stalls MediaTek VP9)
             DefaultRenderersFactory rf = new DefaultRenderersFactory(this)
                     .setExtensionRendererMode(sharedPreferFfmpeg
                             ? DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER
                             : DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
                     .setEnableDecoderFallback(true);
 
-            // Fast, GC-free LoadControl tuned for 4K/8K high-bitrate local & LAN playback (32MB cap, 250ms instant start)
+            // Ultra-Smooth 4K 60fps Local & LAN LoadControl (64MB cap, 64KB allocator, instant 250ms start)
             DefaultLoadControl loadControl = new DefaultLoadControl.Builder()
                     .setAllocator(new DefaultAllocator(true, 65536))
-                    .setBufferDurationsMs(2500, 10000, 250, 500)
-                    .setTargetBufferBytes(32 * 1024 * 1024)
+                    .setBufferDurationsMs(5000, 20000, 250, 500)
+                    .setTargetBufferBytes(64 * 1024 * 1024)
                     .setPrioritizeTimeOverSizeThresholds(false)
                     .build();
 
@@ -748,7 +762,7 @@ public class MainActivity extends Activity {
                     .setAllowCrossProtocolRedirects(true)
                     .setConnectTimeoutMs(8000)
                     .setReadTimeoutMs(8000)
-                    .setUserAgent("CineGlassPro/17.0 (Android)");
+                    .setUserAgent("CineGlassPro/19.0 (Android)");
             DefaultDataSource.Factory dsFactory = new DefaultDataSource.Factory(this, httpFactory);
 
             AudioAttributes attrs = new AudioAttributes.Builder()
@@ -764,9 +778,14 @@ public class MainActivity extends Activity {
                     .setHandleAudioBecomingNoisy(true)
                     .build();
 
+            // Butter-smooth seeking & seamless frame-rate pacing for 4K 60fps
+            p.setSeekParameters(SeekParameters.CLOSEST_SYNC);
             p.setVideoChangeFrameRateStrategy(C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_ONLY_IF_SEAMLESS);
             p.setVideoScalingMode(C.VIDEO_SCALING_MODE_SCALE_TO_FIT);
+            p.setWakeMode(C.WAKE_MODE_LOCAL);
+            p.setRepeatMode(sharedRepeatMode);
             p.setPlaybackParameters(new PlaybackParameters(sharedSpeed));
+
             p.addListener(new Player.Listener() {
                 @Override
                 public void onPlaybackStateChanged(int state) {
@@ -777,7 +796,9 @@ public class MainActivity extends Activity {
                         if (sharedSleepAtEnd) {
                             sharedSleepAtEnd = false;
                             p.pause();
-                        } else if (p.getRepeatMode() != Player.REPEAT_MODE_ONE) {
+                        } else if (sharedRepeatMode == Player.REPEAT_MODE_ONE) {
+                            p.seekTo(0); p.play();
+                        } else if (sharedAutoplay) {
                             playRelativeTrack(1);
                         }
                     }
@@ -799,7 +820,8 @@ public class MainActivity extends Activity {
                 }
 
                 @Override public void onCues(CueGroup cueGroup) { PlayerUiListener ui = activeUiListener; if (ui != null) ui.onEngineCues(cueGroup); }
-                @Override public void onTracksChanged(Tracks tracks) { notifyAllListeners(); }
+                @Override public void onTracksChanged(Tracks tracks) { applyAudioEffects(); notifyAllListeners(); }
+                @Override public void onRenderedFirstFrame() { notifyAllListeners(); }
 
                 @Override
                 public void onPlayerError(PlaybackException error) {
@@ -876,9 +898,16 @@ public class MainActivity extends Activity {
         public void playRelativeTrack(int delta) {
             QueueTrack nextTrack = null;
             synchronized (sharedQueue) {
-                if (sharedQueue.isEmpty()) return;
+                int sz = sharedQueue.size();
+                if (sz == 0) return;
                 if (sharedQueueIndex < 0) sharedQueueIndex = 0;
-                sharedQueueIndex = (sharedQueueIndex + delta + sharedQueue.size()) % sharedQueue.size();
+                if (sharedShuffle && sz > 1 && delta > 0) {
+                    int cand = sharedQueueIndex;
+                    for (int t = 0; t < 6 && cand == sharedQueueIndex; t++) cand = rnd.nextInt(sz);
+                    sharedQueueIndex = cand;
+                } else {
+                    sharedQueueIndex = (sharedQueueIndex + delta + sz) % sz;
+                }
                 nextTrack = sharedQueue.get(sharedQueueIndex);
             }
             if (nextTrack == null) return;
@@ -910,6 +939,9 @@ public class MainActivity extends Activity {
             prepareCurrentMedia(0L);
         }
 
+        // =====================================================================
+        // 8-PROFILE FORMAT-AWARE AUDIO DSP ENGINE
+        // =====================================================================
         private void bindAudioEffects(int sessionId) {
             if (sessionId == C.AUDIO_SESSION_ID_UNSET || sessionId <= 0) return;
             releaseAudioEffects();
@@ -921,6 +953,10 @@ public class MainActivity extends Activity {
         }
 
         public void applyAudioEffects() {
+            Format af = (sharedPlayer != null) ? sharedPlayer.getAudioFormat() : null;
+            int eff = resolveEffectiveFx(af, sharedFxMode);
+            sharedEffectiveFxMode = eff;
+
             if (loudnessEnhancer != null) {
                 try {
                     if (sharedVolBoostPct > 100) {
@@ -933,24 +969,31 @@ public class MainActivity extends Activity {
                     }
                 } catch (Exception ignored) {}
             }
+
             if (virtualizer != null) {
                 try {
-                    if (sharedFxMode == FX_SPATIAL_3D) { virtualizer.setStrength((short) 850); virtualizer.setEnabled(true); }
-                    else if (sharedFxMode == FX_THEATER) { virtualizer.setStrength((short) 650); virtualizer.setEnabled(true); }
+                    if (eff == FX_DOLBY_ATMOS) { virtualizer.setStrength((short) 860); virtualizer.setEnabled(true); }
+                    else if (eff == FX_DOLBY_DIGITAL) { virtualizer.setStrength((short) 660); virtualizer.setEnabled(true); }
+                    else if (eff == FX_OPUS_UPSCALE) { virtualizer.setStrength((short) 360); virtualizer.setEnabled(true); }
+                    else if (eff == FX_AAC_STUDIO) { virtualizer.setStrength((short) 240); virtualizer.setEnabled(true); }
                     else { virtualizer.setStrength((short) 0); virtualizer.setEnabled(false); }
                 } catch (Exception ignored) {}
             }
+
             if (bassBoost != null) {
                 try {
-                    if (sharedFxMode == FX_SPATIAL_3D) { bassBoost.setStrength((short) 360); bassBoost.setEnabled(true); }
-                    else if (sharedFxMode == FX_THEATER) { bassBoost.setStrength((short) 520); bassBoost.setEnabled(true); }
-                    else if (sharedFxMode == FX_BASS_STUDIO) { bassBoost.setStrength((short) 760); bassBoost.setEnabled(true); }
+                    if (eff == FX_DOLBY_ATMOS) { bassBoost.setStrength((short) 360); bassBoost.setEnabled(true); }
+                    else if (eff == FX_DOLBY_DIGITAL) { bassBoost.setStrength((short) 520); bassBoost.setEnabled(true); }
+                    else if (eff == FX_AAC_STUDIO) { bassBoost.setStrength((short) 240); bassBoost.setEnabled(true); }
+                    else if (eff == FX_OPUS_UPSCALE) { bassBoost.setStrength((short) 280); bassBoost.setEnabled(true); }
+                    else if (eff == FX_BASS_STUDIO) { bassBoost.setStrength((short) 780); bassBoost.setEnabled(true); }
                     else { bassBoost.setStrength((short) 0); bassBoost.setEnabled(false); }
                 } catch (Exception ignored) {}
             }
+
             if (equalizer != null) {
                 try {
-                    if (sharedFxMode == FX_OFF) {
+                    if (eff == FX_LOSSLESS) {
                         equalizer.setEnabled(false);
                     } else {
                         short bands = equalizer.getNumberOfBands();
@@ -959,25 +1002,39 @@ public class MainActivity extends Activity {
                         for (short b = 0; b < bands; b++) {
                             int freqHz = equalizer.getCenterFreq(b) / 1000;
                             int targetMb = 0;
-                            if (sharedFxMode == FX_SPATIAL_3D) {
+                            if (eff == FX_DOLBY_ATMOS) {
                                 if (freqHz <= 120) targetMb = 300;
                                 else if (freqHz <= 400) targetMb = 120;
                                 else if (freqHz <= 1500) targetMb = 180;
-                                else if (freqHz <= 5000) targetMb = 360;
+                                else if (freqHz <= 5000) targetMb = 380;
                                 else targetMb = 480;
-                            } else if (sharedFxMode == FX_THEATER) {
+                            } else if (eff == FX_DOLBY_DIGITAL) {
                                 if (freqHz <= 120) targetMb = 450;
                                 else if (freqHz <= 500) targetMb = 150;
                                 else if (freqHz <= 3500) targetMb = 320;
                                 else targetMb = 280;
-                            } else if (sharedFxMode == FX_VOCAL_DIALOG) {
+                            } else if (eff == FX_AAC_STUDIO) {
+                                // Restores AAC upper-air sheen & warm tight low-end
+                                if (freqHz <= 120) targetMb = 220;
+                                else if (freqHz <= 500) targetMb = 80;
+                                else if (freqHz <= 2500) targetMb = 150;
+                                else if (freqHz <= 6000) targetMb = 280;
+                                else targetMb = 420;
+                            } else if (eff == FX_OPUS_UPSCALE) {
+                                // Restores crisp vocal & treble harmonics for compressed Opus/MP3
+                                if (freqHz <= 120) targetMb = 260;
+                                else if (freqHz <= 500) targetMb = 60;
+                                else if (freqHz <= 2500) targetMb = 260;
+                                else if (freqHz <= 6000) targetMb = 420;
+                                else targetMb = 520;
+                            } else if (eff == FX_VOCAL_DIALOG) {
                                 if (freqHz <= 150) targetMb = -250;
                                 else if (freqHz <= 600) targetMb = 80;
                                 else if (freqHz <= 4000) targetMb = 520;
                                 else targetMb = 180;
-                            } else if (sharedFxMode == FX_BASS_STUDIO) {
-                                if (freqHz <= 150) targetMb = 620;
-                                else if (freqHz <= 450) targetMb = 350;
+                            } else if (eff == FX_BASS_STUDIO) {
+                                if (freqHz <= 150) targetMb = 640;
+                                else if (freqHz <= 450) targetMb = 360;
                                 else if (freqHz <= 2000) targetMb = 50;
                                 else targetMb = 220;
                             }
@@ -987,7 +1044,6 @@ public class MainActivity extends Activity {
                     }
                 } catch (Exception ignored) {}
             }
-            notifyAllListeners();
         }
 
         private void releaseAudioEffects() {
@@ -1041,7 +1097,7 @@ public class MainActivity extends Activity {
         private void notifyAllListeners() {
             PlayerUiListener ui = activeUiListener;
             if (ui != null) mainHandler.post(ui::onEngineStateChanged);
-            notifyWebState();
+            notifyWebState(false);
         }
 
         @Override
@@ -1050,6 +1106,9 @@ public class MainActivity extends Activity {
                 String act = intent.getAction();
                 if ("PLAY_TRACK".equals(act)) {
                     prepareCurrentMedia(intent.getLongExtra("resumeMs", 0L));
+                    return START_STICKY;
+                } else if ("ENSURE_FG".equals(act)) {
+                    refreshNotification(true);
                     return START_STICKY;
                 } else if (ACTION_MEDIA_CMD.equals(act)) {
                     String cmd = intent.getStringExtra(EXTRA_CMD);
@@ -1073,7 +1132,7 @@ public class MainActivity extends Activity {
             String nSub = sharedPrivateMode ? "CineGlass Vault" : sharedArtist;
             Bitmap nArt = sharedPrivateMode ? null : sharedArtwork;
 
-            String nKey = nTitle + "|" + nSub + "|" + playing + "|" + sharedFxMode + "|" + (nArt != null ? nArt.hashCode() : 0);
+            String nKey = nTitle + "|" + nSub + "|" + playing + "|" + sharedEffectiveFxMode + "|" + (nArt != null ? nArt.hashCode() : 0);
             if (mustStartFg || !nKey.equals(lastNotifKey)) {
                 lastNotifKey = nKey;
                 Notification notif = buildNotification(nTitle, nSub, playing, nArt);
@@ -1100,8 +1159,10 @@ public class MainActivity extends Activity {
             String safeTitle = sharedPrivateMode ? "Private Vault Media" : (sharedTitle != null ? sharedTitle : "CineGlass Pro");
             String safeSub = sharedPrivateMode ? "CineGlass Vault" : (sharedArtist != null ? sharedArtist : "CineGlass Pro");
             if (!sharedPrivateMode) {
-                if (sharedFxMode == FX_SPATIAL_3D) safeSub = safeSub + " • Spatial 3D";
-                else if (sharedFxMode == FX_THEATER) safeSub = safeSub + " • Theater Audio";
+                if (sharedEffectiveFxMode == FX_DOLBY_ATMOS) safeSub = safeSub + " • Dolby Atmos";
+                else if (sharedEffectiveFxMode == FX_DOLBY_DIGITAL) safeSub = safeSub + " • Dolby Digital";
+                else if (sharedEffectiveFxMode == FX_AAC_STUDIO) safeSub = safeSub + " • AAC Studio";
+                else if (sharedEffectiveFxMode == FX_OPUS_UPSCALE) safeSub = safeSub + " • Opus Clarity";
             }
             MediaMetadata.Builder mb = new MediaMetadata.Builder()
                     .putString(MediaMetadata.METADATA_KEY_TITLE, safeTitle)
@@ -1191,8 +1252,7 @@ public class MainActivity extends Activity {
             return false;
         }
 
-        @JavascriptInterface
-        public void scanLanNetwork() { scanLanServersAsync(); }
+        @JavascriptInterface public void scanLanNetwork() { scanLanServersAsync(); }
 
         @JavascriptInterface
         public void setPlaybackQueue(String json) {
@@ -1245,19 +1305,17 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void setAudioFxMode(int mode) {
             sharedFxMode = mode;
-            runOnUiThread(() -> { MediaPlaybackService svc = activeService; if (svc != null) svc.applyAudioEffects(); });
+            runOnUiThread(() -> { MediaPlaybackService svc = activeService; if (svc != null) { svc.applyAudioEffects(); svc.refreshNotification(false); } });
         }
 
-        @JavascriptInterface
-        public void setOpenSubApiKey(String key) { sharedOpenSubApiKey = key != null ? key.trim() : ""; }
+        @JavascriptInterface public void setOpenSubApiKey(String key) { sharedOpenSubApiKey = key != null ? key.trim() : ""; }
 
         @JavascriptInterface
         public void openSystemSoundSettings() {
             runOnUiThread(() -> { try { startActivity(new Intent(Settings.ACTION_SOUND_SETTINGS)); } catch (Exception ignored) {} });
         }
 
-        @JavascriptInterface
-        public int getStatusBarHeight() { return Math.round(getStatusBarPx() / getResources().getDisplayMetrics().density); }
+        @JavascriptInterface public int getStatusBarHeight() { return Math.round(getStatusBarPx() / getResources().getDisplayMetrics().density); }
 
         @JavascriptInterface
         public boolean supportsPiP() {
