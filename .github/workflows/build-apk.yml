@@ -31,13 +31,61 @@ jobs:
           npx cap init "TubeMX Pro" "com.tubemx.pro" --web-dir www
           npx cap add android
 
-      - name: Add TubeMX native code
+      - name: Add TubeMX Native Code, PiP & Background Play Manifest
         run: |
           cp MainActivity.java android/app/src/main/java/com/tubemx/pro/MainActivity.java
-          sed -i 's#<application#<application android:usesCleartextTraffic="true"#' android/app/src/main/AndroidManifest.xml
-          for p in READ_MEDIA_VIDEO READ_MEDIA_AUDIO READ_EXTERNAL_STORAGE; do
-            sed -i "s#</manifest>#    <uses-permission android:name=\"android.permission.$p\" />\n</manifest>#" android/app/src/main/AndroidManifest.xml
-          done
+          python3 - << 'PY'
+          import xml.etree.ElementTree as ET
+
+          path = "android/app/src/main/AndroidManifest.xml"
+          NS = "http://schemas.android.com/apk/res/android"
+          ET.register_namespace("android", NS)
+          tree = ET.parse(path)
+          root = tree.getroot()
+
+          def a(k): return f"{{{NS}}}{k}"
+
+          perms = [
+              "android.permission.READ_MEDIA_VIDEO",
+              "android.permission.READ_MEDIA_AUDIO",
+              "android.permission.READ_EXTERNAL_STORAGE",
+              "android.permission.FOREGROUND_SERVICE",
+              "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK",
+              "android.permission.POST_NOTIFICATIONS",
+              "android.permission.WAKE_LOCK",
+          ]
+          existing = {el.get(a("name")) for el in root.findall("uses-permission")}
+          for p in perms:
+              if p not in existing:
+                  ET.SubElement(root, "uses-permission", {a("name"): p})
+
+          app = root.find("application")
+          app.set(a("usesCleartextTraffic"), "true")
+          app.set(a("largeHeap"), "true")
+          app.set(a("hardwareAccelerated"), "true")
+
+          for act in app.findall("activity"):
+              act.set(a("supportsPictureInPicture"), "true")
+              act.set(a("resizeableActivity"), "true")
+              act.set(a("launchMode"), "singleTask")
+              cfg = act.get(a("configChanges")) or ""
+              parts = [x for x in cfg.split("|") if x]
+              for need in ["orientation", "keyboardHidden", "keyboard", "screenSize", "smallestScreenSize", "screenLayout", "locale", "uiMode"]:
+                  if need not in parts:
+                      parts.append(need)
+              act.set(a("configChanges"), "|".join(parts))
+
+          svc_name = ".MainActivity$MediaPlaybackService"
+          if not any(s.get(a("name")) == svc_name for s in app.findall("service")):
+              ET.SubElement(app, "service", {
+                  a("name"): svc_name,
+                  a("exported"): "false",
+                  a("foregroundServiceType"): "mediaPlayback",
+              })
+
+          tree.write(path, encoding="utf-8", xml_declaration=True)
+          print("Patched AndroidManifest.xml successfully.")
+          PY
 
       - name: Build Debug APK
         run: |
