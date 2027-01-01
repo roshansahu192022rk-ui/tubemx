@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <meta name="theme-color" content="#000000" />
-  <title>TubeMX Pro v15 — Apple Music, Dolby Atmos &amp; Media3 4K60 Edition</title>
+  <title>CineGlass Pro v16 — Open-Source 4K HDR &amp; Studio Music Player</title>
   <style>
     /* =========================================================================
        1. DESIGN TOKENS & 4 THEMES (AMOLED BLACK DEFAULT, 100% OFFLINE)
@@ -354,7 +354,7 @@
     .mini-title { font-size: 13px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .mini-sub { font-size: 11px; color: var(--text-dim); }
 
-    /* Apple Music Dedicated Section Styles */
+    /* Studio Music Dedicated Section Styles */
     .am-hero {
       margin: 12px 14px 4px; padding: 18px 16px; border-radius: 22px;
       background: linear-gradient(135deg, rgba(250, 35, 59, 0.24), rgba(88, 28, 135, 0.24), rgba(15, 23, 42, 0.85));
@@ -399,6 +399,52 @@
     .am-row-meta { flex: 1; min-width: 0; }
     .am-row-title { font-size: 14.5px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .am-row-sub { font-size: 12px; color: var(--text-dim); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    /* Folder-Wise View, LAN Cards & Private Vault PIN Keypad */
+    .folder-grid {
+      display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px;
+      padding: 6px 14px 20px;
+    }
+    @media (min-width: 700px) { .folder-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+    .folder-card {
+      border-radius: 18px; overflow: hidden; background: var(--bg-card);
+      border: 1px solid var(--border); cursor: pointer; display: flex; flex-direction: column;
+    }
+    .folder-card:active { transform: scale(0.97); }
+    .folder-thumb {
+      position: relative; width: 100%; aspect-ratio: 16 / 10; background: #14141c;
+      display: flex; align-items: center; justify-content: center; overflow: hidden;
+    }
+    .folder-thumb img { width: 100%; height: 100%; object-fit: cover; }
+    .folder-cnt {
+      position: absolute; right: 8px; bottom: 8px; padding: 2px 8px; border-radius: 999px;
+      background: rgba(0,0,0,0.8); color: #fff; font-size: 11px; font-weight: 800;
+    }
+    .folder-meta { padding: 10px 11px; }
+    .folder-name { font-size: 14px; font-weight: 800; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .folder-sub { font-size: 11.5px; color: var(--text-dim); margin-top: 2px; }
+    .vault-banner {
+      margin: 6px 14px 10px; padding: 13px 14px; border-radius: 16px;
+      background: linear-gradient(135deg, rgba(255,0,51,0.18), rgba(124,58,237,0.18));
+      border: 1px solid var(--border-strong);
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    }
+    .pin-dots { display: flex; justify-content: center; gap: 14px; margin: 12px 0 16px; }
+    .pin-dot {
+      width: 14px; height: 14px; border-radius: 50%;
+      border: 2px solid var(--border-strong); background: transparent;
+    }
+    .pin-dot.filled { background: var(--accent); border-color: var(--accent); }
+    .pin-pad { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; max-width: 270px; margin: 0 auto; }
+    .pin-key {
+      height: 54px; border-radius: 16px; background: var(--bg-pill); border: 1px solid var(--border);
+      font-size: 20px; font-weight: 800; color: var(--text); display: flex; align-items: center; justify-content: center;
+    }
+    .pin-key:active { background: var(--bg-pill-hover); transform: scale(0.94); }
+    .lan-card {
+      padding: 12px; border-radius: 14px; background: var(--bg-pill); border: 1px solid var(--border);
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    }
+
     .am-lossless-tag {
       display: inline-block; padding: 1px 6px; border-radius: 5px; font-size: 10px; font-weight: 800;
       background: rgba(255,255,255,0.12); color: #fbbf24; margin-right: 5px;
@@ -826,7 +872,7 @@
          -0.04 -0.02  1.18 0 0.008
           0     0     0    1 0" />
       </filter>
-      <!-- Apple TV HDR: punchy luminance & deep contrast without reddish cast -->
+      <!-- Cinema HDR: punchy luminance & deep contrast without reddish cast -->
       <filter id="fAppleHDR" color-interpolation-filters="sRGB">
         <feColorMatrix type="matrix" values="
           1.08 -0.03 -0.02 0 -0.01
@@ -834,7 +880,7 @@
          -0.02 -0.02  1.16 0 -0.005
           0     0     0    1  0" />
       </filter>
-      <!-- Dolby Cinema Reference: rich shadow depth, clean skin tones -->
+      <!-- Theater Reference Reference: rich shadow depth, clean skin tones -->
       <filter id="fDolbyCinema" color-interpolation-filters="sRGB">
         <feColorMatrix type="matrix" values="
           1.04 -0.01 -0.01 0 -0.015
@@ -860,10 +906,10 @@
       <div class="brand-icon">
         <svg width="12" height="12" viewBox="0 0 24 24" fill="#fff"><path d="M8 5v14l11-7z"/></svg>
       </div>
-      <span class="brand-name">TubeMX Pro</span>
+      <span class="brand-name">CineGlass Pro</span>
     </div>
     <div class="top-actions">
-      <button class="icon-btn" onclick="openSmartBrowser('https://m.youtube.com')" title="Built-in Web Browser">
+      <button class="icon-btn" onclick="openSheet('lan')" title="LAN / Emby Network">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
           <circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>
         </svg>
@@ -893,9 +939,9 @@
     <!-- TAB 1: HOME -->
     <section id="tab-home" class="tab-view active">
       <div class="link-bar">
-        <input id="homeLinkInput" type="url" placeholder="YouTube, GitHub Repo, M3U ya website URL..." />
+        <input id="homeLinkInput" type="url" placeholder="Direct Stream URL, M3U, GitHub JSON, or LAN URL..." />
         <button onclick="handleSmartLinkBar()">Play</button>
-        <button class="sec" onclick="openSmartBrowser(document.getElementById('homeLinkInput').value)" title="Open in Built-in Browser">🌐</button>
+        <button class="sec" onclick="openSheet('lan')" title="Scan Wi-Fi LAN / Emby Server">🌐</button>
       </div>
       <div id="homeChips" class="chips-row no-sb"></div>
       <div id="homeFeed" class="feed-grid"></div>
@@ -907,9 +953,9 @@
         <div class="am-hero-top">
           <div>
             <div class="am-hero-title">Music</div>
-            <div id="amStats" style="font-size:12px;color:var(--text-dim);margin-top:2px">Hi-Res Lossless • Dolby Atmos Ready</div>
+            <div id="amStats" style="font-size:12px;color:var(--text-dim);margin-top:2px">Hi-Res Lossless • Spatial 3D Ready</div>
           </div>
-          <button id="amDolbyPill" class="am-dolby-pill" onclick="openSheet('dolby')">◎ Dolby Atmos</button>
+          <button id="amDolbyPill" class="am-dolby-pill" onclick="openSheet('dolby')">◎ Spatial 3D</button>
         </div>
         <div class="am-actions">
           <button class="glass-btn accent" onclick="playAllMusic(false)">▶ Play All</button>
@@ -964,8 +1010,8 @@
           <div class="profile-row">
             <div id="youAvatar" class="profile-pic" onclick="openSheet('account')">T</div>
             <div>
-              <div id="youName" class="profile-name">TubeMX User</div>
-              <div id="youSub" class="profile-sub">Apple TV &amp; YouTube Glass Hub</div>
+              <div id="youName" class="profile-name">CineGlass User</div>
+              <div id="youSub" class="profile-sub">Open-Source 4K HDR &amp; Hi-Res Hub</div>
             </div>
           </div>
 
@@ -1010,10 +1056,10 @@
                 <span>Hi-Res Music</span>
                 <span id="cntMusic" class="lib-count">0</span>
               </button>
-              <button class="lib-tile" onclick="openSmartBrowser('https://m.youtube.com')">
+              <button class="lib-tile" onclick="openSheet('lan')">
                 <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
-                <span>Web Browser</span>
-                <span class="lib-count">Sniffer</span>
+                <span>LAN / Emby</span>
+                <span class="lib-count">Wi-Fi</span>
               </button>
             </div>
           </div>
@@ -1086,7 +1132,7 @@
       <input id="csSearchInput" type="text" placeholder="Search settings..." oninput="renderCloudSettings()" />
     </div>
     <div id="csList" class="cs-list"></div>
-    <div class="cs-footer">v15.0 • TubeMX Pro • Apple Music, Dolby Atmos &amp; 4K60 Media3 Engine</div>
+    <div class="cs-footer">v16.0 • CineGlass Pro • Open-Source Media3 + FFmpeg + GLSL Engine</div>
   </div>
 
   <!-- =========================================================================
@@ -1101,7 +1147,7 @@
       <canvas id="demoFallbackCanvas" width="960" height="540"></canvas>
       <div id="brightDimmer"></div>
 
-      <!-- 100% Opaque YouTube Music / Apple Music Audio-Only Stage -->
+      <!-- 100% Opaque YouTube Music / Studio Music Audio-Only Stage -->
       <div id="audioOnlyStage">
         <div id="audioBgArt"></div>
         <div class="audio-stage-fg">
@@ -1208,9 +1254,9 @@
 
     <!-- Below-Player Info & Up Next -->
     <div class="player-details">
-      <h2 id="pTitle" class="p-title">TubeMX Pro v12</h2>
+      <h2 id="pTitle" class="p-title">CineGlass Pro</h2>
       <div id="pMetaRow" class="p-meta-row">
-        <span id="pMeta">Apple TV &amp; YouTube Glass Edition</span>
+        <span id="pMeta">CineGlass Pro Media3 + GLSL</span>
         <span id="pSpecRes" class="spec-tag hidden">4K UHD</span>
         <span id="pSpecAudio" class="spec-tag apple hidden">LOSSLESS</span>
       </div>
@@ -1221,7 +1267,7 @@
         <button id="pLoopChip" class="p-chip" onclick="cycleLoopMode()">🔁 Loop: Off</button>
         <button id="pSleepChip" class="p-chip" onclick="openSheet('sleep')">🌙 Sleep</button>
         <button id="pWlChip" class="p-chip" onclick="toggleWatchLaterCurrent()">⏱ Watch Later</button>
-        <button class="p-chip" onclick="openSheet('enhance')">✨ Apple &amp; MX Colors</button>
+        <button class="p-chip" onclick="openSheet('enhance')">✨ GLSL &amp; Pro Colors</button>
         <button id="pDlgChip" class="p-chip" onclick="toggleDialogue()">🎙 Dialogue</button>
         <button class="p-chip" onclick="openSheet('eq')">🎚 Hi-Res EQ</button>
         <button class="p-chip" onclick="openSheet('zoom')">🔍 Fit &amp; Zoom</button>
@@ -1288,10 +1334,10 @@
     ========================================================================= */
     const VIDEO_MODES = [
       { id:'standard',     name:'Standard',          f:'' },
-      { id:'apple-vivid',  name:'Apple Vivid P3',    f:'url(#fAppleVivid) contrast(1.06) brightness(1.02)' },
-      { id:'apple-hdr',    name:'Apple TV HDR',      f:'url(#fAppleHDR) contrast(1.10) brightness(1.03)' },
-      { id:'apple-tone',   name:'Apple True Tone',   f:'sepia(0.08) saturate(1.06) contrast(1.04) brightness(1.01)' },
-      { id:'dolby',        name:'Dolby Cinema',      f:'url(#fDolbyCinema) contrast(1.12) saturate(1.06)' },
+      { id:'apple-vivid',  name:'Vivid P3 Pro',    f:'url(#fAppleVivid) contrast(1.06) brightness(1.02)' },
+      { id:'apple-hdr',    name:'Cinema HDR',      f:'url(#fAppleHDR) contrast(1.10) brightness(1.03)' },
+      { id:'apple-tone',   name:'True Tone Warm',   f:'sepia(0.08) saturate(1.06) contrast(1.04) brightness(1.01)' },
+      { id:'dolby',        name:'Theater Reference',      f:'url(#fDolbyCinema) contrast(1.12) saturate(1.06)' },
       { id:'vivid',        name:'Vivid (Balanced)',  f:'url(#fAppleVivid) saturate(1.12) contrast(1.08)' },
       { id:'punchy',       name:'Punchy (Natural)',  f:'url(#fAppleHDR) contrast(1.14) saturate(1.14)' },
       { id:'reference',    name:'Pro Reference',     f:'contrast(1.02) saturate(0.98)' },
@@ -1330,7 +1376,7 @@
     const EQ_LABELS = ['60Hz', '230Hz', '910Hz', '3.6kHz', '14kHz'];
     const EQ_PRESETS = [
       { id:'flat',   name:'Flat',          g:[0, 0, 0, 0, 0] },
-      { id:'apple',  name:'Apple Spatial', g:[3, 2, 1, 3, 4] },
+      { id:'apple',  name:'Spatial Studio', g:[3, 2, 1, 3, 4] },
       { id:'bass',   name:'Bass Boost',    g:[7, 5, 1, 0, 1] },
       { id:'vocal',  name:'Vocal Clear',   g:[-2, 1, 5, 5, 2] },
       { id:'cinema', name:'Cinema',        g:[5, 2, 1, 3, 4] },
@@ -1346,13 +1392,14 @@
       tab: 'home',
       homeCat: 'all',
       musicCat: 'all',
-      filesCat: 'all',
+      filesCat: 'folders',
+      activeFolder: null,
       theme: safeGet('tmx12_theme', 'amoled'),
-      profile: safeGet('tmx12_profile', { name: 'TubeMX User', sub: 'Apple TV & YouTube Glass Hub', avatar: '' }),
+      profile: safeGet('tmx12_profile', { name: 'CineGlass User', sub: 'Open-Source 4K HDR & Hi-Res Hub', avatar: '' }),
       prefs: Object.assign({
         skipSec: 10, autoNext: true, autoFs: false, touchGuard: true, ambient: true,
         enhanceDialogue: false, reduceLoud: false, pipedApi: '',
-        bgPlay: true, autoPip: true, loopMode: 'off', useNativeMedia3: true, preferFfmpeg: false, audioFxMode: 0
+        bgPlay: true, autoPip: true, loopMode: 'off', useNativeMedia3: true, preferFfmpeg: false, audioFxMode: 0, openSubApiKey: ''
       }, safeGet('tmx12_prefs', {})),
       favs: safeGet('tmx12_favs', []),
       watchLater: safeGet('tmx12_wl', []),
@@ -1361,10 +1408,15 @@
       recentSearch: safeGet('tmx12_rsearch', []),
       repos: safeGet('tmx12_repos', []),
       savedLinks: safeGet('tmx12_links', []),
+      vaultIds: safeGet('cg_vault_ids', []),
+      vaultPin: safeGet('cg_vault_pin', ''),
+      vaultUnlocked: false,
+      emby: safeGet('cg_emby', { url:'', user:'', token:'', userId:'' }),
+      lanDevices: [],
       progress: safeGet('tmx12_prog', {}),
       items: [
         {
-          id: 'demo-1', title: 'TubeMX Pro v12 — Apple TV 4K HDR Glass Demo',
+          id: 'demo-1', title: 'CineGlass Pro — Apple TV 4K HDR Glass Demo',
           folder: 'Built-in Demo', type: 'video', format: 'DEMO', duration: 'LIVE', size: 'Offline',
           source: 'demo', grad: 'linear-gradient(135deg,#dc2626,#7c3aed,#0f172a)'
         }
@@ -1441,6 +1493,9 @@
     /* =========================================================================
        5. RENDER HOME, SEARCH, FILES, YOU (WITH REAL THUMBS & HI-RES BADGES)
     ========================================================================= */
+    function isVaulted(id) { return state.vaultIds.includes(id); }
+    function visibleItems() { return state.items.filter(it => !isVaulted(it.id)); }
+
     function isHiResItem(it) {
       return HIRES_FORMATS.includes(String(it.format || '').toUpperCase());
     }
@@ -1481,7 +1536,7 @@
       ];
       document.getElementById('homeChips').innerHTML = cats.map(c => `<button class="chip ${state.homeCat===c.id?'active':''}" onclick="state.homeCat='${c.id}';pageSize.l=20;renderHome()">${c.label}</button>`).join('');
 
-      const list = state.items.filter(it => {
+      const list = visibleItems().filter(it => {
         if (state.homeCat === 'local') return it.source === 'local';
         if (state.homeCat === 'video') return it.type === 'video';
         if (state.homeCat === 'music') return it.type === 'audio';
@@ -1495,10 +1550,10 @@
         : `<div style="padding:36px 16px;text-align:center;color:var(--text-dim);font-size:14px">No media here. Paste a link above, open 🌐 Browser, or tap <strong>+</strong> to add files.</div>`;
     }
 
-    const FX_LABELS = ['Lossless Direct', 'Dolby Atmos 3D', 'Dolby Digital Cinema', 'Apple Dialogue', 'Deep Bass Studio'];
+    const FX_LABELS = ['Lossless Direct', 'Spatial 3D Surround', 'Theater Digital', 'Dialogue Boost', 'Deep Bass Studio'];
 
     function getMusicItems() {
-      return state.items.filter(it => it.type === 'audio');
+      return visibleItems().filter(it => it.type === 'audio');
     }
 
     function renderMusic() {
@@ -1509,7 +1564,7 @@
       if (dp) {
         const fx = state.prefs.audioFxMode || 0;
         dp.classList.toggle('on', fx !== 0);
-        dp.textContent = fx === 1 ? '◎ Dolby Atmos: ON' : (fx === 2 ? '◎ Dolby Digital: ON' : '◎ Dolby Atmos');
+        dp.textContent = fx === 1 ? '◎ Spatial 3D: ON' : (fx === 2 ? '◎ Theater 3D: ON' : '◎ Spatial 3D');
       }
 
       const cats = [
@@ -1576,7 +1631,7 @@
       try {
         const payload = (list || state.items).filter(x => x.source !== 'demo' && x.source !== 'yt').slice(0, 200).map(x => ({
           id: x.id, url: x.contentUri || x.url || '', title: x.title || 'Media',
-          artist: x.artist || x.folder || 'TubeMX Pro', folder: x.folder || 'Local',
+          artist: x.artist || x.folder || 'CineGlass Pro', folder: x.folder || 'Local',
           format: x.format || 'MEDIA', thumb: x.thumb || '', isAudio: x.type === 'audio'
         }));
         window.AndroidBridge.setPlaybackQueue(JSON.stringify(payload));
@@ -1606,8 +1661,8 @@
         state.prefs.audioFxMode = st.fxMode;
         safeSet('tmx12_prefs', state.prefs);
       }
-      document.getElementById('miniTitle').textContent = st.title || 'TubeMX Pro';
-      document.getElementById('miniSub').textContent = (st.artist || 'Playing') + (st.audioOnly ? ' • Apple Music' : ' • Media3');
+      document.getElementById('miniTitle').textContent = st.title || 'CineGlass Pro';
+      document.getElementById('miniSub').textContent = (st.artist || 'Playing') + (st.audioOnly ? ' • Studio Music' : ' • Media3');
       const mt = document.getElementById('miniThumb');
       mt.innerHTML = st.thumb
         ? `<img src="${esc(st.thumb)}" alt="" onerror="this.remove()" />`
@@ -1640,7 +1695,8 @@
           <button onclick="removeRecentSearch(${i})" style="color:var(--text-dim);margin-left:4px">✕</button>
         </div>
       `).join('');
-      const matches = q ? state.items.filter(it => (it.title + ' ' + it.folder + ' ' + it.format).toLowerCase().includes(q)) : state.items.slice(0, 8);
+      const pool = visibleItems();
+      const matches = q ? pool.filter(it => (it.title + ' ' + it.folder + ' ' + it.format).toLowerCase().includes(q)) : pool.slice(0, 8);
       document.getElementById('searchResults').innerHTML = matches.length
         ? paginate(matches, 's')
         : `<div style="padding:30px;text-align:center;color:var(--text-dim)">No matches for "${esc(q)}"</div>`;
@@ -1650,30 +1706,185 @@
     function clearSearch() { document.getElementById('searchInput').value = ''; renderSearch(); }
 
     function renderFiles() {
-      const localItems = state.items.filter(it => it.source === 'local');
-      document.getElementById('filesStats').textContent = `${localItems.length} local files • ${blobUrls.size} Blob URLs`;
-      const cats = [
-        { id:'all', label:'All Files' }, { id:'video', label:'Videos' },
-        { id:'audio', label:'Audio / Music' }, { id:'hires', label:'FLAC / ALAC / Hi-Res' }
-      ];
-      document.getElementById('filesChips').innerHTML = cats.map(c => `<button class="chip ${state.filesCat===c.id?'active':''}" onclick="state.filesCat='${c.id}';pageSize.l=20;renderFiles()">${c.label}</button>`).join('');
+      const localPublic = visibleItems().filter(it => it.source === 'local');
+      const vaulted = state.items.filter(it => isVaulted(it.id));
+      document.getElementById('filesStats').textContent = `${localPublic.length} files • ${vaulted.length} in Vault`;
 
-      const list = localItems.filter(it => {
+      const cats = [
+        { id:'folders', label:'📁 Folders' },
+        { id:'all', label:'All Files' },
+        { id:'video', label:'Videos' },
+        { id:'audio', label:'Audio' },
+        { id:'hires', label:'Hi-Res' },
+        { id:'vault', label: state.vaultUnlocked ? '🔓 Vault (' + vaulted.length + ')' : '🔒 Private Vault' }
+      ];
+      document.getElementById('filesChips').innerHTML = cats.map(c =>
+        `<button class="chip ${state.filesCat===c.id?'active':''}" onclick="selectFilesTab('${c.id}')">${c.label}</button>`
+      ).join('');
+
+      const out = document.getElementById('filesList');
+
+      if (state.filesCat === 'vault') {
+        if (!state.vaultUnlocked) {
+          out.className = '';
+          out.innerHTML = `<div style="padding:36px 20px;text-align:center;display:flex;flex-direction:column;align-items:center;gap:12px">
+            <div style="font-size:38px">🔒</div>
+            <div style="font-size:16px;font-weight:800">Private Vault is Locked</div>
+            <div style="font-size:13px;color:var(--text-dim)">Hidden files do not appear in Home, Search, Music or Watch History.</div>
+            <button class="glass-btn accent" style="padding:12px 24px" onclick="openPinModal('unlock')">${state.vaultPin ? 'Enter PIN to Unlock' : 'Set 4-Digit Vault PIN'}</button>
+          </div>`;
+          return;
+        }
+        out.className = 'feed-grid';
+        const banner = `<div class="vault-banner" style="grid-column:1/-1;margin:0">
+          <div><div style="font-size:14px;font-weight:800">🔓 Private Vault Unlocked</div><div style="font-size:11.5px;color:var(--text-dim)">${vaulted.length} protected items • Zero history logging</div></div>
+          <div style="display:flex;gap:6px">
+            <button class="glass-btn" style="padding:7px 10px;font-size:11.5px" onclick="openPinModal('change')">PIN</button>
+            <button class="glass-btn accent" style="padding:7px 12px;font-size:11.5px" onclick="lockVaultNow()">Lock</button>
+          </div>
+        </div>`;
+        out.innerHTML = banner + (vaulted.length
+          ? vaulted.map(renderCardHtml).join('')
+          : `<div style="grid-column:1/-1;padding:28px;text-align:center;color:var(--text-dim);font-size:13px">Vault is empty. Tap <strong>⋮</strong> on any video or song and choose <strong>Move to Private Vault</strong>.</div>`);
+        return;
+      }
+
+      if (state.filesCat === 'folders') {
+        if (state.activeFolder) {
+          const inFolder = localPublic.filter(it => (it.folder || 'Phone Storage') === state.activeFolder);
+          out.className = 'feed-grid';
+          const hdr = `<div style="grid-column:1/-1;display:flex;align-items:center;justify-content:space-between;padding:4px 2px">
+            <button class="glass-btn" style="padding:7px 14px" onclick="state.activeFolder=null;renderFiles()">← All Folders</button>
+            <div style="font-size:14.5px;font-weight:800;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:58%">📁 ${esc(state.activeFolder)} (${inFolder.length})</div>
+          </div>`;
+          out.innerHTML = hdr + (inFolder.length ? paginate(inFolder, 'l') : `<div style="grid-column:1/-1;padding:24px;text-align:center;color:var(--text-dim)">Folder is empty.</div>`);
+          return;
+        }
+        const map = new Map();
+        localPublic.forEach(it => {
+          const fn = it.folder || 'Phone Storage';
+          if (!map.has(fn)) map.set(fn, { name: fn, items: [], bytes: 0, thumb: null });
+          const g = map.get(fn);
+          g.items.push(it);
+          g.bytes += (it.sizeBytes || 0);
+          if (!g.thumb && it.thumb) g.thumb = it.thumb;
+        });
+        const folders = Array.from(map.values()).sort((a, b) => b.items.length - a.items.length);
+        out.className = 'folder-grid';
+        out.innerHTML = folders.length
+          ? folders.map(f => `
+              <div class="folder-card" onclick="state.activeFolder='${esc(f.name)}';pageSize.l=20;renderFiles()">
+                <div class="folder-thumb">
+                  ${f.thumb ? `<img src="${esc(f.thumb)}" loading="lazy" alt="" onerror="this.remove()" />` : `<span style="font-size:34px">📁</span>`}
+                  <div class="folder-cnt">${f.items.length}</div>
+                </div>
+                <div class="folder-meta">
+                  <div class="folder-name">${esc(f.name)}</div>
+                  <div class="folder-sub">${f.bytes > 0 ? fmtBytes(f.bytes) : (f.items.length + ' items')}</div>
+                </div>
+              </div>`).join('')
+          : `<div style="grid-column:1/-1;padding:32px 16px;text-align:center;color:var(--text-dim);font-size:13.5px">Tap <strong>Scan Phone</strong> or <strong>+ Add Media</strong> to browse folders.</div>`;
+        return;
+      }
+
+      out.className = 'feed-grid';
+      const list = localPublic.filter(it => {
         if (state.filesCat === 'video') return it.type === 'video';
         if (state.filesCat === 'audio') return it.type === 'audio';
         if (state.filesCat === 'hires') return isHiResItem(it);
         return true;
       });
-      document.getElementById('filesList').innerHTML = list.length
+      out.innerHTML = list.length
         ? paginate(list, 'l')
-        : `<div style="padding:32px 16px;text-align:center;color:var(--text-dim);font-size:13.5px">Tap <strong>Scan Phone</strong> or <strong>+ Add Media</strong> to play 4K/8K MP4, WEBM, MKV, FLAC, ALAC/M4A &amp; Opus files.</div>`;
+        : `<div style="padding:32px 16px;text-align:center;color:var(--text-dim);font-size:13.5px">Tap <strong>Scan Phone</strong> or <strong>+ Add Media</strong> to play 4K/8K MP4, WEBM, MKV, FLAC, ALAC &amp; Opus files.</div>`;
+    }
+
+    function selectFilesTab(cat) {
+      state.filesCat = cat; state.activeFolder = null; pageSize.l = 20;
+      if (cat === 'vault' && !state.vaultUnlocked) { renderFiles(); openPinModal('unlock'); return; }
+      renderFiles();
+    }
+
+    function lockVaultNow() { state.vaultUnlocked = false; renderFiles(); toast('Private Vault locked'); }
+
+    function simpleHashPin(p) {
+      let h = 2166136261;
+      for (let i = 0; i < p.length; i++) { h ^= p.charCodeAt(i); h = Math.imul(h, 16777619); }
+      return 'cg_' + (h >>> 0).toString(16);
+    }
+
+    let pinBuffer = '', pinAction = 'unlock', pinPendingId = null, pinFirstNew = '';
+
+    function openPinModal(action, itemId = null) {
+      pinBuffer = ''; pinFirstNew = ''; pinPendingId = itemId;
+      pinAction = (!state.vaultPin && (action === 'unlock' || action === 'hide')) ? 'setup' : action;
+      renderPinSheet();
+    }
+
+    function renderPinSheet() {
+      const bg = document.getElementById('sheetBg'), title = document.getElementById('sheetTitle'), body = document.getElementById('sheetBody');
+      document.getElementById('sheetBack').classList.add('hidden');
+      bg.classList.add('open');
+      const titles = {
+        setup: pinFirstNew ? 'Confirm 4-Digit Vault PIN' : 'Set New 4-Digit Vault PIN',
+        change: pinFirstNew ? 'Confirm New Vault PIN' : 'Enter New 4-Digit PIN',
+        unlock: 'Unlock Private Vault',
+        hide: 'Confirm PIN to Lock File'
+      };
+      title.textContent = titles[pinAction] || 'Private Vault PIN';
+      body.innerHTML = `
+        <div class="s-pad" style="text-align:center">
+          <div style="font-size:12.5px;color:var(--text-dim)">${pinAction==='setup'?'Files inside Private Vault stay hidden across the entire app.':'Enter your 4-digit security PIN'}</div>
+          <div class="pin-dots">${[0,1,2,3].map(i => `<span class="pin-dot ${i < pinBuffer.length ? 'filled' : ''}"></span>`).join('')}</div>
+          <div class="pin-pad">
+            ${[1,2,3,4,5,6,7,8,9].map(n => `<button class="pin-key" onclick="pinTap('${n}')">${n}</button>`).join('')}
+            <button class="pin-key" style="font-size:14px" onclick="pinBuffer='';renderPinSheet()">CLR</button>
+            <button class="pin-key" onclick="pinTap('0')">0</button>
+            <button class="pin-key" style="font-size:16px" onclick="pinBuffer=pinBuffer.slice(0,-1);renderPinSheet()">⌫</button>
+          </div>
+        </div>`;
+    }
+
+    function pinTap(d) {
+      if (pinBuffer.length >= 4) return;
+      pinBuffer += d;
+      if (pinBuffer.length < 4) { renderPinSheet(); return; }
+      const entered = pinBuffer; pinBuffer = '';
+      if (pinAction === 'setup' || pinAction === 'change') {
+        if (!pinFirstNew) { pinFirstNew = entered; renderPinSheet(); return; }
+        if (pinFirstNew !== entered) { pinFirstNew = ''; toast('PINs did not match — try again'); renderPinSheet(); return; }
+        state.vaultPin = simpleHashPin(entered);
+        safeSet('cg_vault_pin', state.vaultPin);
+        state.vaultUnlocked = true; closeSheet();
+        if (pinPendingId) { toggleVaultItem(pinPendingId, true); pinPendingId = null; }
+        renderFiles(); toast('Vault PIN saved & unlocked');
+      } else {
+        if (simpleHashPin(entered) !== state.vaultPin) { toast('Wrong PIN'); renderPinSheet(); return; }
+        state.vaultUnlocked = true; closeSheet();
+        if (pinPendingId) { toggleVaultItem(pinPendingId, true); pinPendingId = null; }
+        renderFiles(); toast('Private Vault unlocked');
+      }
+    }
+
+    function toggleVaultItem(id, skipPinCheck = false) {
+      if (!state.vaultPin && !skipPinCheck) { openPinModal('hide', id); return; }
+      const i = state.vaultIds.indexOf(id);
+      if (i >= 0) { state.vaultIds.splice(i, 1); toast('Restored from Private Vault'); }
+      else {
+        state.vaultIds.push(id);
+        state.history = state.history.filter(x => x !== id);
+        safeSet('tmx12_hist', state.history);
+        toast('Moved to 🔒 Private Vault');
+      }
+      safeSet('cg_vault_ids', state.vaultIds);
+      renderHome(); renderMusic(); renderFiles(); renderYou();
     }
 
     function renderYou() {
       const av = document.getElementById('youAvatar');
       av.innerHTML = state.profile.avatar ? `<img src="${state.profile.avatar}" alt="" />` : esc((state.profile.name || 'T')[0].toUpperCase());
-      document.getElementById('youName').textContent = state.profile.name || 'TubeMX User';
-      document.getElementById('youSub').textContent = state.profile.sub || 'Apple TV & YouTube Glass Hub';
+      document.getElementById('youName').textContent = state.profile.name || 'CineGlass User';
+      document.getElementById('youSub').textContent = state.profile.sub || 'Open-Source 4K HDR & Hi-Res Hub';
 
       const setCnt = (id, val) => { const el = document.getElementById(id); if (el) el.textContent = val; };
       setCnt('cntRepos', state.repos.length);
@@ -1747,6 +1958,7 @@
             format: fmt,
             duration: typeof it.duration === 'number' ? fmtTime(it.duration) : (it.duration || '--:--'),
             size: it.size || 'Local',
+            sizeBytes: it.sizeBytes || 0,
             folder: it.folder || 'Phone Storage',
             artist: it.artist || '',
             thumb: it.thumb || null
@@ -1775,11 +1987,91 @@
 
     function handleSmartLinkBar() {
       const val = (document.getElementById('homeLinkInput').value || '').trim();
-      if (!val) { openSmartBrowser('https://m.youtube.com'); return; }
-      const lower = val.toLowerCase();
-      const isMediaOrRepo = ytId(val) || /github\.com|raw\.githubusercontent\.com|\.(json|m3u|m3u8|mp4|webm|mkv|mp3|flac|opus|wav|m4a)(\?|$)/i.test(lower);
-      if (isMediaOrRepo) addRepo(val, '');
-      else openSmartBrowser(val.startsWith('http') ? val : 'https://' + val);
+      if (!val) { openSheet('lan'); return; }
+      addRepo(val, '');
+    }
+
+    // Native LAN Scanner + Emby / Jellyfin Client Integration
+    function startLanScan() {
+      if (hasBridge() && typeof window.AndroidBridge.scanLanNetwork === 'function') {
+        toast('Scanning Wi-Fi LAN for Emby / Jellyfin / Media Servers...');
+        window.AndroidBridge.scanLanNetwork();
+      } else {
+        toast('LAN auto-scan works inside the Android APK');
+      }
+    }
+
+    window.onLanScanResult = function (jsonStr, myIp) {
+      try { state.lanDevices = JSON.parse(jsonStr) || []; } catch (e) { state.lanDevices = []; }
+      toast(state.lanDevices.length ? `Found ${state.lanDevices.length} server(s) on Wi-Fi (${myIp})` : `No media servers found on ${myIp || 'Wi-Fi'}`);
+      if (document.getElementById('sheetBg').classList.contains('open')) openSheet('lan');
+    };
+
+    async function connectEmbyServer(url, user, pass) {
+      const base = (url || '').trim().replace(/\/+$/, '');
+      if (!/^https?:\/\//i.test(base)) { toast('Enter server URL like http://192.168.1.10:8096'); return; }
+      toast('Connecting to Emby / Jellyfin...');
+      try {
+        const authRes = await fetch(base + '/Users/AuthenticateByName', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Emby-Authorization': 'MediaBrowser Client="CineGlass Pro", Device="Android", DeviceId="cineglass-v16", Version="16.0"'
+          },
+          body: JSON.stringify({ Username: (user || '').trim(), Pw: pass || '' })
+        });
+        if (!authRes.ok) throw new Error('Auth HTTP ' + authRes.status);
+        const auth = await authRes.json();
+        const token = auth.AccessToken;
+        const userId = auth.User && auth.User.Id;
+        if (!token || !userId) throw new Error('Invalid login response');
+        state.emby = { url: base, user: user || '', token, userId };
+        safeSet('cg_emby', state.emby);
+        await loadEmbyLibrary();
+      } catch (e) {
+        toast('Emby/Jellyfin login failed: check IP, username & password');
+      }
+    }
+
+    async function loadEmbyLibrary() {
+      const em = state.emby;
+      if (!em || !em.url || !em.token || !em.userId) { toast('Connect an Emby/Jellyfin server first'); return; }
+      toast('Loading Emby/Jellyfin library...');
+      try {
+        const res = await fetch(`${em.url}/Users/${em.userId}/Items?Recursive=true&IncludeItemTypes=Movie,Episode,Video,Audio&Limit=100&SortBy=DateCreated&SortOrder=Descending&api_key=${encodeURIComponent(em.token)}`);
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const data = await res.json();
+        const items = (data.Items || []).map(x => {
+          const isAud = x.MediaType === 'Audio' || x.Type === 'Audio';
+          const streamUrl = isAud
+            ? `${em.url}/Audio/${x.Id}/universal?UserId=${em.userId}&api_key=${encodeURIComponent(em.token)}&Container=flac,mp3,aac,m4a,opus,wav`
+            : `${em.url}/Videos/${x.Id}/stream?static=true&api_key=${encodeURIComponent(em.token)}`;
+          const thumb = (x.ImageTags && x.ImageTags.Primary)
+            ? `${em.url}/Items/${x.Id}/Images/Primary?maxWidth=480&api_key=${encodeURIComponent(em.token)}`
+            : null;
+          const durSec = x.RunTimeTicks ? Math.floor(x.RunTimeTicks / 10000000) : 0;
+          return {
+            id: 'emby-' + x.Id,
+            title: x.Name || 'LAN Media',
+            url: streamUrl,
+            contentUri: streamUrl,
+            source: 'repo',
+            type: isAud ? 'audio' : 'video',
+            format: isAud ? 'LAN AUDIO' : 'EMBY LAN',
+            duration: durSec > 0 ? fmtTime(durSec) : 'LAN',
+            size: 'LAN Stream',
+            folder: 'LAN Server',
+            artist: (x.Artists && x.Artists[0]) || x.SeriesName || 'Emby / Jellyfin',
+            thumb
+          };
+        });
+        if (!items.length) { toast('No playable items in library'); return; }
+        state.items = items.concat(state.items.filter(i => !String(i.id).startsWith('emby-')));
+        renderHome(); renderMusic(); renderYou(); closeSheet(); openHomeCategory('repo');
+        toast(`Loaded ${items.length} LAN streams from server`);
+      } catch (e) {
+        toast('Could not load LAN library');
+      }
     }
 
     function handleFiles(e) {
@@ -1842,7 +2134,7 @@
       { id:'layout', title:'Layout', sub:'Theme (AMOLED, Dark, Light, System), Dual Ambient Mode', icon:'<rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/>' },
       { id:'backup', title:'Updates and Backup', sub:'Export / Import JSON backup of History, Likes, Repos & Prefs', icon:'<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>' },
       { id:'account', title:'Accounts and Security', sub:'Display Name, Avatar, Accidental Touch Guard', icon:'<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>' },
-      { id:'extensions', title:'Extensions & Repos', sub:'GitHub Raw JSON, M3U/M3U8, Direct Stream, Piped API & Sample Repo', icon:'<path d="M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5"/>' }
+      { id:'extensions', title:'Extensions & Repos', sub:'GitHub Raw JSON, M3U/M3U8, LAN/Emby & Direct Streams', icon:'<path d="M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5"/>' }
     ];
 
     function openCloudSettings() {
@@ -1897,9 +2189,9 @@
           ctx.fillStyle = `hsla(${(i*75+t*32)%360},84%,56%,0.72)`; ctx.fill();
         }
         ctx.fillStyle = '#fff'; ctx.font = 'bold 34px sans-serif'; ctx.textAlign = 'center';
-        ctx.fillText(title || 'TubeMX Pro v12 — Apple TV Glass', w/2, h/2 - 8);
+        ctx.fillText(title || 'CineGlass Pro — Apple TV Glass', w/2, h/2 - 8);
         ctx.font = '600 18px sans-serif'; ctx.fillStyle = 'rgba(255,255,255,0.86)';
-        ctx.fillText('Dual Ambient • Apple Vivid P3 • Song/Video Switch • Built-in Browser', w/2, h/2 + 30);
+        ctx.fillText('Dual Ambient • Vivid P3 Pro • Song/Video Switch • Built-in Browser', w/2, h/2 + 30);
         demoRaf = requestAnimationFrame(draw);
       }
       draw();
@@ -1977,25 +2269,32 @@
       if (!it || !hasNativeMedia3()) return false;
       const playUrl = it.contentUri || it.url || '';
       if (!playUrl || playUrl.startsWith('blob:')) return false;
+      const priv = isVaulted(it.id);
       curItem = it;
-      state.history = [it.id, ...state.history.filter(x => x !== it.id)].slice(0, 40);
-      safeSet('tmx12_hist', state.history);
-      const qList = it.type === 'audio' ? getMusicItems() : state.items.filter(x => x.type === 'video' && x.source !== 'demo');
-      syncQueueToNative(qList.length ? qList : state.items);
+      if (!priv) {
+        state.history = [it.id, ...state.history.filter(x => x !== it.id)].slice(0, 40);
+        safeSet('tmx12_hist', state.history);
+      }
+      const qList = priv
+        ? state.items.filter(x => isVaulted(x.id))
+        : (it.type === 'audio' ? getMusicItems() : visibleItems().filter(x => x.type === 'video' && x.source !== 'demo'));
+      syncQueueToNative(qList.length ? qList : [it]);
       try {
         window.AndroidBridge.openNativePlayer(
           it.id,
           playUrl,
-          it.title || 'TubeMX Pro',
+          it.title || 'CineGlass Pro',
           it.artist || ((it.folder || 'Local') + ' • ' + (it.format || 'MEDIA')),
           it.thumb || '',
           it.type === 'audio',
-          state.resumeTime[it.id] || 0,
+          priv ? 0 : (state.resumeTime[it.id] || 0),
           state.prefs.skipSec || 10,
           !!state.prefs.bgPlay,
           !!state.prefs.autoPip,
           !!state.prefs.preferFfmpeg,
-          state.prefs.audioFxMode || 0
+          state.prefs.audioFxMode || 0,
+          priv,
+          state.prefs.openSubApiKey || ''
         );
         return true;
       } catch (e) { return false; }
@@ -2207,14 +2506,14 @@
       if (!force && Date.now() - lastNativeSync < 4000) return;
       lastNativeSync = Date.now();
       const playing = !video.paused && !video.ended;
-      const subText = (curItem.folder || 'TubeMX Pro') + (audioOnly ? ' • Song Mode' : '');
+      const subText = (curItem.folder || 'CineGlass Pro') + (audioOnly ? ' • Song Mode' : '');
       const dur = isFinite(video.duration) ? video.duration : 0;
       const pos = isFinite(video.currentTime) ? video.currentTime : 0;
 
       if (hasBridge() && typeof window.AndroidBridge.updatePlaybackState === 'function') {
         try {
           window.AndroidBridge.updatePlaybackState(
-            curItem.title || 'TubeMX Pro',
+            curItem.title || 'CineGlass Pro',
             subText,
             curItem.thumb || '',
             playing,
@@ -2233,9 +2532,9 @@
       try {
         if ('mediaSession' in navigator) {
           navigator.mediaSession.metadata = new MediaMetadata({
-            title: curItem.title || 'TubeMX Pro',
+            title: curItem.title || 'CineGlass Pro',
             artist: subText,
-            album: 'TubeMX Pro',
+            album: 'CineGlass Pro',
             artwork: curItem.thumb ? [{ src: curItem.thumb, sizes: '360x202', type: 'image/jpeg' }] : []
           });
           navigator.mediaSession.playbackState = playing ? 'playing' : 'paused';
@@ -2502,7 +2801,7 @@
       initWebAudio();
       applyAppleAudioNodes();
       document.getElementById('pDlgChip').classList.toggle('active', state.prefs.enhanceDialogue);
-      toast('Apple Enhance Dialogue: ' + (state.prefs.enhanceDialogue ? 'ON' : 'OFF'));
+      toast('Dialogue Boost: ' + (state.prefs.enhanceDialogue ? 'ON' : 'OFF'));
     }
 
     function toggleReduceLoud() {
@@ -2851,7 +3150,7 @@
     ========================================================================= */
     async function startCast() {
       const url = (curItem && curItem.url) || '';
-      const title = (curItem && curItem.title) || 'TubeMX Pro';
+      const title = (curItem && curItem.title) || 'CineGlass Pro';
       if (video.remote && typeof video.remote.prompt === 'function') {
         try { await video.remote.prompt(); return; } catch (e) {}
       }
@@ -2865,19 +3164,8 @@
       url = toRawGithub((url || '').trim());
       if (!/^https?:\/\//i.test(url)) { toast('Enter a valid http:// or https:// URL'); return; }
 
-      // YouTube Link
-      const v = ytId(url);
-      if (v) {
-        const id = 'yt-' + v;
-        const it = {
-          id, yt: v, title: name || 'YouTube Video (' + v + ')', url, source: 'yt', type: 'video',
-          format: 'YOUTUBE', duration: 'YT', size: 'Online', folder: 'YouTube',
-          thumb: `https://i.ytimg.com/vi/${v}/hqdefault.jpg`
-        };
-        state.items = [it, ...state.items.filter(i => i.id !== id)];
-        state.savedLinks = [it, ...state.savedLinks.filter(i => i.id !== id)].slice(0, 30);
-        safeSet('tmx12_links', state.savedLinks);
-        renderHome(); closeSheet(); playById(id);
+      if (ytId(url)) {
+        toast('Play Store edition plays local files, LAN/Emby servers & direct M3U/MP4/HLS streams');
         return;
       }
 
@@ -2979,13 +3267,14 @@
           <button class="s-row" onclick="closeSheet();playById('${esc(payload.id)}', true)"><span class="s-row-l">▶ Play in Glass Web Player</span></button>
           <button class="s-row" onclick="toggleIdIn('wl','${esc(payload.id)}');closeSheet()"><span class="s-row-l">⏱ ${isWl?'Remove from':'Add to'} Watch Later</span></button>
           <button class="s-row" onclick="toggleIdIn('fav','${esc(payload.id)}');closeSheet()"><span class="s-row-l">♥ ${isFav?'Remove from':'Add to'} Favorites</span></button>
+          ${payload.source === 'local' ? `<button class="s-row" onclick="closeSheet();toggleVaultItem('${esc(payload.id)}')"><span class="s-row-l">${isVaulted(payload.id) ? '🔓 Remove from Private Vault' : '🔒 Move to Private Vault'}</span></button>` : ''}
           ${hasBridge() && payload.url ? `<button class="s-row" onclick="window.AndroidBridge.openExternalPlayer('${esc(payload.url)}','${esc(payload.title)}');closeSheet()"><span class="s-row-l">↗ Open in External Player</span></button>` : ''}
           ${payload.source !== 'demo' ? `<button class="s-row" style="color:var(--accent)" onclick="deleteItem('${esc(payload.id)}');closeSheet()"><span class="s-row-l">🗑 Remove from list</span></button>` : ''}
         `;
       } else if (view === 'player-main') {
         title.textContent = 'Apple TV & MX Player Settings';
         body.innerHTML = `
-          <button class="s-row" onclick="openSheet('enhance')"><span class="s-row-l">✨ Apple &amp; MX Color Modes (20)</span><span class="s-row-r">${modeId} ›</span></button>
+          <button class="s-row" onclick="openSheet('enhance')"><span class="s-row-l">✨ GLSL &amp; Pro Color Modes (20)</span><span class="s-row-r">${modeId} ›</span></button>
           <button class="s-row" onclick="openSheet('quality')"><span class="s-row-l">📺 Quality &amp; Clarity</span><span class="s-row-r">${qualId} ›</span></button>
           <button class="s-row" onclick="openSheet('eq')"><span class="s-row-l">🎚 Apple Audio, 200% Boost &amp; EQ</span><span class="s-row-r">${volPct}% ›</span></button>
           <button class="s-row" onclick="openSheet('speed')"><span class="s-row-l">⚡ Playback Speed</span><span class="s-row-r">${speed}x ›</span></button>
@@ -3016,7 +3305,7 @@
         title.textContent = 'Playback Speed';
         body.innerHTML = SPEEDS.map(s => `<button class="s-row" onclick="speed=${s};video.playbackRate=${s};document.getElementById('ovSpeedPill').textContent='${s}x';toast('Speed: ${s}x');closeSheet()"><span class="s-row-l">${speed===s?'✓ ':'  '}${s===1?'Normal (1x)':s+'x'}</span></button>`).join('');
       } else if (view === 'eq') {
-        title.textContent = 'Apple TV Audio & 5-Band EQ';
+        title.textContent = 'Spatial 3D Audio & 5-Band EQ';
         body.innerHTML = `
           <div class="s-pad">
             <button class="s-row" style="padding:8px 4px" onclick="toggleDialogue();openSheet('eq')"><span class="s-row-l">🎙 Enhance Dialogue (Vocal Clarity)</span><span class="s-row-r" style="color:var(--accent);font-weight:700">${state.prefs.enhanceDialogue?'ON':'OFF'}</span></button>
@@ -3049,34 +3338,57 @@
             <div style="font-size:13px;color:var(--text-dim);line-height:1.5">Cast network streams over Wi-Fi using Google Cast / Remote Playback API, or use Android Smart View for local files.</div>
             <button class="glass-btn accent" onclick="startCast()">Trigger TV / Wi-Fi Cast</button>
           </div>`;
+      } else if (view === 'lan') {
+        title.textContent = 'LAN, Wi-Fi & Emby / Jellyfin';
+        body.innerHTML = `
+          <div class="s-pad">
+            <button class="glass-btn accent" onclick="startLanScan()">📡 Scan Wi-Fi for Media Servers</button>
+            ${state.lanDevices.length ? `
+              <div style="font-size:12px;font-weight:700;color:var(--text-dim)">Discovered on Your Wi-Fi (${state.lanDevices.length})</div>
+              ${state.lanDevices.map(d => `
+                <div class="lan-card">
+                  <div style="min-width:0;flex:1">
+                    <div style="font-size:13.5px;font-weight:700">${esc(d.name)}</div>
+                    <div style="font-size:11.5px;color:var(--text-dim)">${esc(d.url)}</div>
+                  </div>
+                  <button class="glass-btn primary" style="padding:7px 12px;font-size:11.5px" onclick="document.getElementById('embyUrl').value='${esc(d.url)}'">Use</button>
+                </div>`).join('')}
+            ` : `<div style="font-size:12px;color:var(--text-dim)">Tap Scan to auto-detect Emby, Jellyfin, Plex &amp; HTTP servers on the same Wi-Fi.</div>`}
+            <div style="border-top:1px solid var(--border);padding-top:10px;font-size:13px;font-weight:800">Emby / Jellyfin Direct Connect</div>
+            <input id="embyUrl" class="s-input" type="url" value="${esc(state.emby.url || '')}" placeholder="http://192.168.x.x:8096" />
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+              <input id="embyUser" class="s-input" value="${esc(state.emby.user || '')}" placeholder="Username" />
+              <input id="embyPass" class="s-input" type="password" placeholder="Password" />
+            </div>
+            <div style="display:flex;gap:8px">
+              <button class="glass-btn primary" style="flex:1" onclick="connectEmbyServer(document.getElementById('embyUrl').value,document.getElementById('embyUser').value,document.getElementById('embyPass').value)">Connect &amp; Load</button>
+              ${state.emby.token ? `<button class="glass-btn" onclick="loadEmbyLibrary()">Refresh</button>` : ''}
+            </div>
+          </div>`;
       } else if (view === 'extensions') {
         title.textContent = 'Extensions, Repos & Online Streams';
         body.innerHTML = `
           <div class="s-pad">
-            <input id="rpUrl" class="s-input" type="url" placeholder="GitHub Raw JSON, M3U/M3U8, YouTube or Direct URL" />
+            <input id="rpUrl" class="s-input" type="url" placeholder="GitHub Raw JSON, M3U/M3U8, or Direct Media URL" />
             <input id="rpName" class="s-input" type="text" placeholder="Optional Repo / Stream Name" />
             <div style="display:flex;gap:8px">
               <button class="glass-btn accent" style="flex:1" onclick="addRepo(document.getElementById('rpUrl').value,document.getElementById('rpName').value)">Add &amp; Load</button>
               <button class="glass-btn" style="flex:1" onclick="loadSampleRepo()">Sample CC Repo</button>
             </div>
-            <div style="font-size:12px;color:var(--text-dim);margin-top:4px">Optional Open-Source Piped API (plays YouTube inside native Glass Player):</div>
-            <div style="display:flex;gap:8px">
-              <input id="pipedIn" class="s-input" type="url" value="${esc(state.prefs.pipedApi || '')}" placeholder="https://pipedapi.kavin.rocks" />
-              <button class="glass-btn primary" onclick="state.prefs.pipedApi=document.getElementById('pipedIn').value.trim();safeSet('tmx12_prefs',state.prefs);toast('Piped API saved')">Save</button>
-            </div>
+            <div style="font-size:12px;color:var(--text-dim);margin-top:4px">Supports legal open-source GitHub Raw JSON catalogs, M3U/M3U8 playlists, and direct MP4/MKV/HLS/FLAC streams.</div>
             ${state.repos.map((r, i) => `<div class="s-row"><span class="s-row-l" style="font-size:13px">${esc(r.name)}</span><button style="color:var(--accent);font-size:12px;font-weight:700" onclick="state.repos.splice(${i},1);safeSet('tmx12_repos',state.repos);openSheet('extensions')">Remove</button></div>`).join('')}
           </div>`;
       } else if (view === 'dolby') {
-        title.textContent = 'Dolby Atmos & Spatial Audio';
+        title.textContent = 'Spatial 3D & Audio FX';
         const fx = state.prefs.audioFxMode || 0;
         body.innerHTML = `
           <div class="s-pad">
-            <div style="font-size:12.5px;color:var(--text-dim);line-height:1.45">Works across both Video Player &amp; Apple Music Player with native Media3 + FFmpeg (AC3 / E-AC3 / Dolby Atmos / Lossless FLAC).</div>
+            <div style="font-size:12.5px;color:var(--text-dim);line-height:1.45">Works across both Video Player &amp; Studio Music Player with native Media3 + FFmpeg (AC3 / E-AC3 / Dolby Atmos / Lossless FLAC).</div>
             ${FX_LABELS.map((lbl, i) => `
               <button class="s-row" onclick="state.prefs.audioFxMode=${i};safeSet('tmx12_prefs',state.prefs);if(hasBridge()&&window.AndroidBridge.setAudioFxMode)window.AndroidBridge.setAudioFxMode(${i});renderMusic();toast('Audio: ${lbl}');closeSheet()">
                 <span class="s-row-l">${fx===i?'✓ ':'  '}${lbl}</span>
               </button>`).join('')}
-            ${hasBridge() ? `<button class="glass-btn primary" onclick="window.AndroidBridge.openSystemSoundSettings();closeSheet()">⚙ Open Phone Dolby Atmos Settings</button>` : ''}
+            ${hasBridge() ? `<button class="glass-btn primary" onclick="window.AndroidBridge.openSystemSoundSettings();closeSheet()">⚙ Open Phone Sound & Atmos Settings</button>` : ''}
           </div>`;
       } else if (view === 'sleep') {
         title.textContent = 'Sleep Timer';
@@ -3102,17 +3414,22 @@
             <button class="s-row" onclick="state.prefs.autoNext=!state.prefs.autoNext;safeSet('tmx12_prefs',state.prefs);openSheet('general')"><span class="s-row-l">Auto-Play Next</span><span class="s-row-r">${state.prefs.autoNext?'ON':'OFF'}</span></button>
             <button class="s-row" onclick="state.prefs.useNativeMedia3=!state.prefs.useNativeMedia3;safeSet('tmx12_prefs',state.prefs);toast('Native Media3 + FFmpeg: '+(state.prefs.useNativeMedia3?'ON':'OFF'));openSheet('general')"><span class="s-row-l">⚡ Native Media3 + FFmpeg Player</span><span class="s-row-r" style="color:var(--accent);font-weight:700">${state.prefs.useNativeMedia3?'ON':'OFF'}</span></button>
             <button class="s-row" onclick="state.prefs.preferFfmpeg=!state.prefs.preferFfmpeg;safeSet('tmx12_prefs',state.prefs);toast('Decoder: '+(state.prefs.preferFfmpeg?'FFmpeg Prefer':'HW+ Auto FFmpeg'));openSheet('general')"><span class="s-row-l">🎛 Default Decoder Mode</span><span class="s-row-r">${state.prefs.preferFfmpeg?'FFmpeg Prefer':'HW+ Auto'}</span></button>
-            <button class="s-row" onclick="openSheet('dolby')"><span class="s-row-l">◎ Dolby Atmos &amp; Spatial Audio</span><span class="s-row-r" style="color:var(--accent);font-weight:700">${FX_LABELS[state.prefs.audioFxMode || 0]} ›</span></button>
+            <button class="s-row" onclick="openSheet('dolby')"><span class="s-row-l">◎ Spatial 3D &amp; Spatial Audio</span><span class="s-row-r" style="color:var(--accent);font-weight:700">${FX_LABELS[state.prefs.audioFxMode || 0]} ›</span></button>
             <button class="s-row" onclick="toggleBgPlay();openSheet('general')"><span class="s-row-l">Background Play (Audio &amp; Screen-Off)</span><span class="s-row-r" style="color:var(--accent);font-weight:700">${state.prefs.bgPlay?'ON':'OFF'}</span></button>
             <button class="s-row" onclick="state.prefs.autoPip=!state.prefs.autoPip;safeSet('tmx12_prefs',state.prefs);syncNativePlayback(true);openSheet('general')"><span class="s-row-l">Auto Picture-in-Picture on Home</span><span class="s-row-r" style="color:var(--accent);font-weight:700">${state.prefs.autoPip?'ON':'OFF'}</span></button>
             <button class="s-row" onclick="state.prefs.ambient=!state.prefs.ambient;safeSet('tmx12_prefs',state.prefs);openSheet('general')"><span class="s-row-l">Dual Ambient Mode (Top + Bottom)</span><span class="s-row-r">${state.prefs.ambient?'ON':'OFF'}</span></button>
+            <div style="font-size:12px;color:var(--text-dim);margin-top:4px">Free OpenSubtitles.com API Key (for 1-tap Online Subtitle Downloads):</div>
+            <div style="display:flex;gap:8px">
+              <input id="osKeyIn" class="s-input" value="${esc(state.prefs.openSubApiKey || '')}" placeholder="Paste OpenSubtitles API Key" />
+              <button class="glass-btn primary" onclick="state.prefs.openSubApiKey=document.getElementById('osKeyIn').value.trim();safeSet('tmx12_prefs',state.prefs);if(hasBridge()&&window.AndroidBridge.setOpenSubApiKey)window.AndroidBridge.setOpenSubApiKey(state.prefs.openSubApiKey);toast('OpenSubtitles Key saved')">Save</button>
+            </div>
           </div>`;
       } else if (view === 'layout') {
         title.textContent = 'Layout & Theme';
         body.innerHTML = `
           <div class="s-pad">
             <div class="s-grid" style="grid-template-columns:repeat(2,1fr)">
-              ${[['amoled','AMOLED Black'],['dark','YouTube Dark'],['light','Glass Light'],['system','System Default']].map(([id,lbl]) => `<button class="s-chip ${state.theme===id?'active':''}" onclick="applyTheme('${id}');openSheet('layout')">${lbl}</button>`).join('')}
+              ${[['amoled','AMOLED Black'],['dark','Cinema Dark'],['light','Glass Light'],['system','System Default']].map(([id,lbl]) => `<button class="s-chip ${state.theme===id?'active':''}" onclick="applyTheme('${id}');openSheet('layout')">${lbl}</button>`).join('')}
             </div>
             <button class="s-row" onclick="state.prefs.ambient=!state.prefs.ambient;safeSet('tmx12_prefs',state.prefs);openSheet('layout')"><span class="s-row-l">Dual Ambient Glow (Top + Bottom)</span><span class="s-row-r">${state.prefs.ambient?'ON':'OFF'}</span></button>
           </div>`;
@@ -3152,8 +3469,8 @@
       renderHome(); renderFiles(); renderYou(); toast('Removed');
     }
     function saveProfile() {
-      state.profile.name = (document.getElementById('acName').value || '').trim() || 'TubeMX User';
-      state.profile.sub = (document.getElementById('acSub').value || '').trim() || 'Apple TV & YouTube Glass Hub';
+      state.profile.name = (document.getElementById('acName').value || '').trim() || 'CineGlass User';
+      state.profile.sub = (document.getElementById('acSub').value || '').trim() || 'Open-Source 4K HDR & Hi-Res Hub';
       safeSet('tmx12_profile', state.profile);
       renderYou(); closeSheet(); toast('Profile saved');
     }
