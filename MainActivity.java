@@ -81,19 +81,73 @@ import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
-// TubeMX Pro v13.1 Native Shell:
-// - True Background Play (BackgroundWebView + Foreground MediaPlaybackService + WakeLock)
-// - Native Android Picture-in-Picture (PiP) with Dynamic Aspect Ratio & RemoteActions
-// - Samsung One UI / Android 13-16 Lock-Screen & Now-Bar MediaSession Controls (Zero Flicker)
-// - Bluetooth/Earbuds Controls + Auto-Pause on Disconnect/Calls (AudioFocus)
-// - High-Bitrate Local HTTP Range Server (256KB buffer) + Video & Audio Album Art Thumbnails
-// - Hardware Brightness/Volume Sync + Built-in Web Browser with Stream Sniffer
+// TubeMX Pro v14 Hybrid Native Shell:
+// - Launches NativePlayerActivity (AndroidX Media3 ExoPlayer + Jellyfin FFmpeg Audio Decoder)
+// - Supplies direct content:// URIs + HTTP Range thumbnails for 0-lag local 4K/8K & Hi-Res playback
+// - Unified Foreground MediaPlaybackService (shared by both Native Media3 & WebView players)
+// - Native PiP, Lock-Screen Controls, Earbuds MediaSession, Hardware Sync & Built-in Browser Sniffer
 public class MainActivity extends Activity {
     public static final String ACTION_MEDIA_CMD = "com.tubemx.pro.MEDIA_CMD";
     public static final String EXTRA_CMD = "cmd";
+    private static final int REQ_FILE_PICKER = 1;
+    private static final int REQ_NATIVE_PLAYER = 99;
+
+    public interface MediaCommandTarget {
+        void onMediaCommand(String cmd);
+        void onMediaSeek(long posMs);
+    }
 
     private static volatile MainActivity activeInstance;
     private static volatile MediaPlaybackService activeService;
+    private static volatile MediaCommandTarget activeMediaTarget;
+
+    // Shared Service State (accessible by both MainActivity & NativePlayerActivity)
+    private static volatile String sharedTitle = "TubeMX Pro";
+    private static volatile String sharedSub = "Playing media";
+    private static volatile boolean sharedPlaying = false;
+    private static volatile long sharedDurMs = 0;
+    private static volatile long sharedPosMs = 0;
+    private static volatile Bitmap sharedArt = null;
+
+    public static void registerMediaTarget(MediaCommandTarget target) {
+        activeMediaTarget = target;
+    }
+
+    public static void unregisterMediaTarget(MediaCommandTarget target) {
+        if (activeMediaTarget == target) activeMediaTarget = null;
+    }
+
+    public static void updateExternalMediaService(Context ctx, String title, String sub,
+                                                  boolean playing, long durMs, long posMs,
+                                                  Bitmap art, boolean allowBg, boolean canStartFg) {
+        sharedTitle = title != null ? title : "TubeMX Pro";
+        sharedSub = sub != null ? sub : "TubeMX Pro";
+        sharedPlaying = playing;
+        sharedDurMs = Math.max(0L, durMs);
+        sharedPosMs = Math.max(0L, posMs);
+        sharedArt = art;
+
+        if (!allowBg) {
+            stopExternalMediaService(ctx);
+            return;
+        }
+        MediaPlaybackService svcRef = activeService;
+        if (svcRef != null) {
+            svcRef.refreshFromShared();
+            return;
+        }
+        if (!canStartFg) return;
+        try {
+            Intent svc = new Intent(ctx, MediaPlaybackService.class);
+            if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(svc);
+            else ctx.startService(svc);
+        } catch (Exception ignored) {}
+    }
+
+    public static void stopExternalMediaService(Context ctx) {
+        sharedPlaying = false;
+        try { ctx.stopService(new Intent(ctx, MediaPlaybackService.class)); } catch (Exception ignored) {}
+    }
 
     private FrameLayout rootLayout;
     private BackgroundWebView web;
@@ -102,7 +156,7 @@ public class MainActivity extends Activity {
     private boolean immersive, videoFull;
     private ValueCallback<Uri[]> picker;
 
-    // Playback, Background Play & PiP State
+    // WebView Fallback Playback & PiP State
     private volatile boolean isMediaPlaying = false;
     private volatile boolean isAudioOnly = false;
     private volatile boolean bgPlayEnabled = true;
@@ -120,7 +174,6 @@ public class MainActivity extends Activity {
     private volatile Bitmap curArtwork = null;
     private volatile String curArtworkUrl = "";
 
-    // AudioFocus & Earbuds Disconnect Handling
     private AudioManager audioManager;
     private AudioFocusRequest focusRequest;
     private boolean hasAudioFocus = false;
@@ -134,17 +187,18 @@ public class MainActivity extends Activity {
     private String lastSniffedUrl = null;
     private String lastSniffedTitle = null;
 
-    // High-Bitrate Local HTTP Range Server
+    // Local HTTP Range Server (Thumbnails + WebView Fallback)
     private final String key = UUID.randomUUID().toString();
     private int port;
     private final ExecutorService serverPool = Executors.newCachedThreadPool();
 
-    // Custom WebView that keeps HTML5 audio/video alive when screen locks or app is backgrounded
-    class BackgroundWebView extends WebView {
-        public BackgroundWebView(Context ctx) {
-            super(ctx);
-        }
+    private final MediaCommandTarget webMediaTarget = new MediaCommandTarget() {
+        @Override public void onMediaCommand(String cmd) { dispatchJsMediaCmd(cmd); }
+        @Override public void onMediaSeek(long posMs) { dispatchJsSeek(posMs); }
+    };
 
+    class BackgroundWebView extends WebView {
+        public BackgroundWebView(Context ctx) { super(ctx); }
         @Override
         protected void onWindowVisibilityChanged(int visibility) {
             if (visibility != View.VISIBLE && bgPlayEnabled && isMediaPlaying) {
@@ -201,11 +255,8 @@ public class MainActivity extends Activity {
     private void abandonFocus() {
         if (audioManager == null || !hasAudioFocus) return;
         try {
-            if (Build.VERSION.SDK_INT >= 26 && focusRequest != null) {
-                audioManager.abandonAudioFocusRequest(focusRequest);
-            } else {
-                audioManager.abandonAudioFocus(focusListener);
-            }
+            if (Build.VERSION.SDK_INT >= 26 && focusRequest != null) audioManager.abandonAudioFocusRequest(focusRequest);
+            else audioManager.abandonAudioFocus(focusListener);
         } catch (Exception ignored) {}
         hasAudioFocus = false;
     }
@@ -215,7 +266,7 @@ public class MainActivity extends Activity {
             if (web == null) return;
             if ("stop".equals(cmd)) {
                 isMediaPlaying = false;
-                stopBgService();
+                stopExternalMediaService(this);
                 abandonFocus();
             }
             web.evaluateJavascript("window.onNativeMediaCommand && window.onNativeMediaCommand(" + JSONObject.quote(cmd) + ")", null);
@@ -230,34 +281,9 @@ public class MainActivity extends Activity {
     }
 
     private void startOrUpdateBgService() {
-        if (!bgPlayEnabled && !inPipMode) {
-            stopBgService();
-            return;
-        }
-        // If service is already running, update MediaSession & notification in-place (zero flicker)
-        MediaPlaybackService svcRef = activeService;
-        if (svcRef != null) {
-            svcRef.refreshFromActivity(this);
-            return;
-        }
-        // Only start a new Foreground Service while app is visible/foreground (Android 12+ rule)
-        if (!isInForeground && !inPipMode) return;
-        try {
-            Intent svc = new Intent(this, MediaPlaybackService.class);
-            svc.putExtra("title", curTitle);
-            svc.putExtra("sub", curSub);
-            svc.putExtra("playing", isMediaPlaying);
-            svc.putExtra("duration", curDurationMs);
-            svc.putExtra("position", curPositionMs);
-            if (Build.VERSION.SDK_INT >= 26) startForegroundService(svc);
-            else startService(svc);
-        } catch (Exception ignored) {}
-    }
-
-    private void stopBgService() {
-        try {
-            stopService(new Intent(this, MediaPlaybackService.class));
-        } catch (Exception ignored) {}
+        registerMediaTarget(webMediaTarget);
+        updateExternalMediaService(this, curTitle, curSub, isMediaPlaying, curDurationMs, curPositionMs,
+                curArtwork, bgPlayEnabled || inPipMode, isInForeground || inPipMode);
     }
 
     private void loadArtworkAsync(String urlStr) {
@@ -270,16 +296,12 @@ public class MainActivity extends Activity {
                     HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
                     conn.setConnectTimeout(2500);
                     conn.setReadTimeout(2500);
-                    try (InputStream is = conn.getInputStream()) {
-                        bmp = BitmapFactory.decodeStream(is);
-                    }
+                    try (InputStream is = conn.getInputStream()) { bmp = BitmapFactory.decodeStream(is); }
                     conn.disconnect();
                 }
             } catch (Exception ignored) {}
             curArtwork = bmp;
-            if (isMediaPlaying || bgPlayEnabled) {
-                runOnUiThread(this::startOrUpdateBgService);
-            }
+            if (isMediaPlaying || bgPlayEnabled) runOnUiThread(this::startOrUpdateBgService);
         });
     }
 
@@ -291,17 +313,13 @@ public class MainActivity extends Activity {
         if (ratio < 0.42f) { w = 42; h = 100; }
         else if (ratio > 2.38f) { w = 238; h = 100; }
 
-        PictureInPictureParams.Builder b = new PictureInPictureParams.Builder()
-                .setAspectRatio(new Rational(w, h));
-
+        PictureInPictureParams.Builder b = new PictureInPictureParams.Builder().setAspectRatio(new Rational(w, h));
         List<RemoteAction> actions = new ArrayList<>();
         actions.add(makePipAction(android.R.drawable.ic_media_previous, "Previous", "prev", 101));
-        actions.add(makePipAction(
-                isMediaPlaying ? android.R.drawable.ic_media_pause : android.R.drawable.ic_media_play,
+        actions.add(makePipAction(isMediaPlaying ? android.R.drawable.ic_media_pause : android.R.drawable.ic_media_play,
                 isMediaPlaying ? "Pause" : "Play", "toggle", 102));
         actions.add(makePipAction(android.R.drawable.ic_media_next, "Next", "next", 103));
         b.setActions(actions);
-
         if (Build.VERSION.SDK_INT >= 31) {
             boolean canAuto = isMediaPlaying && !isAudioOnly && autoPipEnabled
                     && (browserOverlay == null || browserOverlay.getVisibility() != View.VISIBLE);
@@ -316,8 +334,7 @@ public class MainActivity extends Activity {
         i.setPackage(getPackageName());
         i.putExtra(EXTRA_CMD, cmd);
         int flags = PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0);
-        PendingIntent pi = PendingIntent.getBroadcast(this, reqCode, i, flags);
-        return new RemoteAction(Icon.createWithResource(this, iconRes), label, label, pi);
+        return new RemoteAction(Icon.createWithResource(this, iconRes), label, label, PendingIntent.getBroadcast(this, reqCode, i, flags));
     }
 
     private void updatePipParamsSafe() {
@@ -336,21 +353,11 @@ public class MainActivity extends Activity {
             return false;
         }
         try {
-            if (!getPackageManager().hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) {
-                if (userTriggered) Toast.makeText(this, "PiP not supported on this device", Toast.LENGTH_SHORT).show();
-                return false;
-            }
             PictureInPictureParams params = buildPipParams();
             if (params == null) return false;
-            boolean ok = enterPictureInPictureMode(params);
-            if (!ok && userTriggered) {
-                Toast.makeText(this, "Allow Picture-in-Picture in App Settings", Toast.LENGTH_SHORT).show();
-            }
-            return ok;
+            return enterPictureInPictureMode(params);
         } catch (Exception e) {
-            if (userTriggered) {
-                Toast.makeText(this, "PiP unavailable: check App Info > Picture-in-picture", Toast.LENGTH_SHORT).show();
-            }
+            if (userTriggered) Toast.makeText(this, "Allow Picture-in-Picture in App Settings", Toast.LENGTH_SHORT).show();
             return false;
         }
     }
@@ -360,9 +367,7 @@ public class MainActivity extends Activity {
         super.onUserLeaveHint();
         if (isMediaPlaying && !isAudioOnly && autoPipEnabled
                 && (browserOverlay == null || browserOverlay.getVisibility() != View.VISIBLE)) {
-            if (Build.VERSION.SDK_INT >= 26 && Build.VERSION.SDK_INT < 31) {
-                enterPipNow(false);
-            }
+            if (Build.VERSION.SDK_INT >= 26 && Build.VERSION.SDK_INT < 31) enterPipNow(false);
         }
     }
 
@@ -371,9 +376,7 @@ public class MainActivity extends Activity {
         super.onPictureInPictureModeChanged(isInPip, newConfig);
         inPipMode = isInPip;
         if (!isInPip) exitedPipRecently = true;
-        if (web != null) {
-            web.evaluateJavascript("window.onPipModeChanged && window.onPipModeChanged(" + isInPip + ")", null);
-        }
+        if (web != null) web.evaluateJavascript("window.onPipModeChanged && window.onPipModeChanged(" + isInPip + ")", null);
         bars();
         if (isInPip) startOrUpdateBgService();
     }
@@ -383,10 +386,7 @@ public class MainActivity extends Activity {
         super.onResume();
         isInForeground = true;
         exitedPipRecently = false;
-        if (web != null) {
-            web.onResume();
-            web.resumeTimers();
-        }
+        if (web != null) { web.onResume(); web.resumeTimers(); }
         bars();
     }
 
@@ -406,7 +406,7 @@ public class MainActivity extends Activity {
             exitedPipRecently = false;
             if (!isAudioOnly) {
                 dispatchJsMediaCmd("pause");
-                stopBgService();
+                stopExternalMediaService(this);
             }
         }
     }
@@ -418,13 +418,14 @@ public class MainActivity extends Activity {
             mediaReceiversRegistered = false;
         }
         abandonFocus();
-        stopBgService();
+        unregisterMediaTarget(webMediaTarget);
+        stopExternalMediaService(this);
         if (activeInstance == this) activeInstance = null;
         super.onDestroy();
     }
 
     // =========================================================================
-    // HIGH-BITRATE LOCAL HTTP RANGE SERVER (256KB BUFFER + VIDEO/AUDIO THUMBS)
+    // HIGH-BITRATE LOCAL HTTP SERVER (THUMBNAILS + WEBVIEW FALLBACK)
     // =========================================================================
     private void startServer() {
         try {
@@ -435,37 +436,16 @@ public class MainActivity extends Activity {
                     try {
                         Socket s = server.accept();
                         serverPool.execute(() -> serve(s));
-                    } catch (IOException e) {
-                        return;
-                    }
+                    } catch (IOException e) { return; }
                 }
             });
-        } catch (IOException e) {
-            port = 0;
-        }
+        } catch (IOException e) { port = 0; }
     }
 
     private String resolveMime(Uri file, String fallbackKind) {
         String mime = null;
         try { mime = getContentResolver().getType(file); } catch (Exception ignored) {}
         if (mime != null && !mime.equals("application/octet-stream")) return mime;
-        try (Cursor c = getContentResolver().query(file, new String[]{"_display_name"}, null, null, null)) {
-            if (c != null && c.moveToFirst()) {
-                String name = c.getString(0);
-                if (name != null) {
-                    String low = name.toLowerCase(Locale.ROOT);
-                    if (low.endsWith(".flac")) return "audio/flac";
-                    if (low.endsWith(".m4a") || low.endsWith(".alac")) return "audio/mp4";
-                    if (low.endsWith(".opus") || low.endsWith(".ogg")) return "audio/ogg";
-                    if (low.endsWith(".wav")) return "audio/wav";
-                    if (low.endsWith(".mp3")) return "audio/mpeg";
-                    if (low.endsWith(".aac")) return "audio/aac";
-                    if (low.endsWith(".webm")) return "video/webm";
-                    if (low.endsWith(".mkv")) return "video/x-matroska";
-                    if (low.endsWith(".mp4") || low.endsWith(".m4v") || low.endsWith(".mov")) return "video/mp4";
-                }
-            }
-        } catch (Exception ignored) {}
         return "audio".equals(fallbackKind) ? "audio/mpeg" : "video/mp4";
     }
 
@@ -482,7 +462,6 @@ public class MainActivity extends Activity {
             if (reqParts.length < 2) return;
             String path = reqParts[1];
 
-            // Serve Video & Audio Album-Art Thumbnails: /<key>/thumb/(video|audio)/<id>
             if (path.matches("/" + key + "/thumb/(video|audio)/[0-9]+")) {
                 String kind = path.contains("/thumb/audio/") ? "audio" : "video";
                 String idStr = path.substring(path.lastIndexOf('/') + 1);
@@ -510,9 +489,8 @@ public class MainActivity extends Activity {
                 if (size <= 0) return;
                 if (range != null && range.startsWith("bytes=")) {
                     String[] p = range.substring(6).split("-", -1);
-                    if (p[0].isEmpty()) {
-                        from = Math.max(0, size - Long.parseLong(p[1]));
-                    } else {
+                    if (p[0].isEmpty()) from = Math.max(0, size - Long.parseLong(p[1]));
+                    else {
                         from = Long.parseLong(p[0]);
                         if (p.length > 1 && !p[1].isEmpty()) to = Math.min(to, Long.parseLong(p[1]));
                     }
@@ -560,9 +538,7 @@ public class MainActivity extends Activity {
         return resId > 0 ? getResources().getDimensionPixelSize(resId) : 0;
     }
 
-    private int dp(int v) {
-        return Math.round(v * getResources().getDisplayMetrics().density);
-    }
+    private int dp(int v) { return Math.round(v * getResources().getDisplayMetrics().density); }
 
     private void bars() {
         int flags = (immersive || videoFull || inPipMode)
@@ -630,11 +606,8 @@ public class MainActivity extends Activity {
         IntentFilter filter = new IntentFilter();
         filter.addAction(ACTION_MEDIA_CMD);
         filter.addAction(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
-        if (Build.VERSION.SDK_INT >= 33) {
-            registerReceiver(mediaCmdReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
-        } else {
-            registerReceiver(mediaCmdReceiver, filter);
-        }
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(mediaCmdReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+        else registerReceiver(mediaCmdReceiver, filter);
         mediaReceiversRegistered = true;
 
         startServer();
@@ -652,19 +625,12 @@ public class MainActivity extends Activity {
             @Override
             public void onShowCustomView(View view, CustomViewCallback cb) {
                 if (customFullView != null) exitCustomFullscreen();
-                customFullView = view;
-                customFullCb = cb;
+                customFullView = view; customFullCb = cb;
                 rootLayout.addView(view, new FrameLayout.LayoutParams(-1, -1));
                 setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
-                videoFull = true;
-                bars();
+                videoFull = true; bars();
             }
-
-            @Override
-            public void onHideCustomView() {
-                exitCustomFullscreen();
-            }
-
+            @Override public void onHideCustomView() { exitCustomFullscreen(); }
             @Override
             public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> cb, FileChooserParams p) {
                 if (picker != null) picker.onReceiveValue(null);
@@ -672,7 +638,7 @@ public class MainActivity extends Activity {
                 Intent i = p.createIntent();
                 i.setType("*/*");
                 i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
-                startActivityForResult(i, 1);
+                startActivityForResult(i, REQ_FILE_PICKER);
                 return true;
             }
         });
@@ -682,11 +648,8 @@ public class MainActivity extends Activity {
             public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest r) {
                 Uri u = r.getUrl();
                 if (!"tubemx.app".equals(u.getHost())) return null;
-                try {
-                    return new WebResourceResponse("text/html", "utf-8", getAssets().open("public/index.html"));
-                } catch (Exception e) {
-                    return null;
-                }
+                try { return new WebResourceResponse("text/html", "utf-8", getAssets().open("public/index.html")); }
+                catch (Exception e) { return null; }
             }
         });
 
@@ -703,20 +666,18 @@ public class MainActivity extends Activity {
         String low = url.toLowerCase(Locale.ROOT);
         if (low.startsWith("http://127.0.0.1:")) return false;
         String clean = low.split("\\?")[0];
-        return clean.endsWith(".mp4") || clean.endsWith(".m3u8") || clean.endsWith(".webm")
+        return clean.endsWith(".mp4") || clean.endsWith(".m3u8") || clean.endsWith(".mpd") || clean.endsWith(".webm")
                 || clean.endsWith(".mkv") || clean.endsWith(".mp3") || clean.endsWith(".flac")
                 || clean.endsWith(".opus") || clean.endsWith(".wav") || clean.endsWith(".m4a")
                 || clean.endsWith(".ogg") || clean.endsWith(".aac");
     }
 
     private boolean isYouTubePage(String url) {
-        if (url == null) return false;
-        return url.contains("youtube.com/watch") || url.contains("youtube.com/shorts/") || url.contains("youtu.be/");
+        return url != null && (url.contains("youtube.com/watch") || url.contains("youtube.com/shorts/") || url.contains("youtu.be/"));
     }
 
     private void ensureBrowserOverlay() {
         if (browserOverlay != null) return;
-
         browserOverlay = new FrameLayout(this);
         browserOverlay.setBackgroundColor(Color.BLACK);
 
@@ -729,11 +690,7 @@ public class MainActivity extends Activity {
         topBar.setBackgroundColor(0xFF101015);
         topBar.setPadding(dp(8), getStatusBarPx() + dp(8), dp(8), dp(8));
 
-        Button backBtn = makeBarBtn("←");
-        Button fwdBtn = makeBarBtn("→");
-        Button reloadBtn = makeBarBtn("↻");
-        Button closeBtn = makeBarBtn("✕");
-
+        Button backBtn = makeBarBtn("←"), fwdBtn = makeBarBtn("→"), reloadBtn = makeBarBtn("↻"), closeBtn = makeBarBtn("✕");
         browserUrlInput = new EditText(this);
         browserUrlInput.setSingleLine(true);
         browserUrlInput.setTextColor(Color.WHITE);
@@ -742,18 +699,14 @@ public class MainActivity extends Activity {
         browserUrlInput.setTextSize(13.5f);
         browserUrlInput.setImeOptions(EditorInfo.IME_ACTION_GO);
         GradientDrawable inputBg = new GradientDrawable();
-        inputBg.setColor(0xFF1E1E26);
-        inputBg.setCornerRadius(dp(20));
+        inputBg.setColor(0xFF1E1E26); inputBg.setCornerRadius(dp(20));
         browserUrlInput.setBackground(inputBg);
         browserUrlInput.setPadding(dp(14), dp(8), dp(14), dp(8));
         LinearLayout.LayoutParams urlLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         urlLp.setMargins(dp(4), 0, dp(4), 0);
 
-        topBar.addView(backBtn);
-        topBar.addView(fwdBtn);
-        topBar.addView(browserUrlInput, urlLp);
-        topBar.addView(reloadBtn);
-        topBar.addView(closeBtn);
+        topBar.addView(backBtn); topBar.addView(fwdBtn); topBar.addView(browserUrlInput, urlLp);
+        topBar.addView(reloadBtn); topBar.addView(closeBtn);
 
         browserWeb = new WebView(this);
         browserWeb.setBackgroundColor(Color.BLACK);
@@ -764,22 +717,18 @@ public class MainActivity extends Activity {
             public void onPageFinished(WebView view, String url) {
                 if (browserUrlInput != null && url != null) browserUrlInput.setText(url);
                 if (isYouTubePage(url)) {
-                    lastSniffedUrl = url;
-                    lastSniffedTitle = view.getTitle();
+                    lastSniffedUrl = url; lastSniffedTitle = view.getTitle();
                     showSniffButton("▶ Play in TubeMX Player");
                 }
             }
-
             @Override
             public void onLoadResource(WebView view, String url) {
                 super.onLoadResource(view, url);
                 if (isDirectMediaUrl(url)) {
-                    lastSniffedUrl = url;
-                    lastSniffedTitle = view.getTitle();
-                    runOnUiThread(() -> showSniffButton("▶ Stream Detected • Play in TubeMX"));
+                    lastSniffedUrl = url; lastSniffedTitle = view.getTitle();
+                    runOnUiThread(() -> showSniffButton("▶ Stream Detected • Play in Media3"));
                 }
             }
-
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 String u = request.getUrl().toString();
@@ -791,18 +740,12 @@ public class MainActivity extends Activity {
             @Override
             public void onShowCustomView(View view, CustomViewCallback cb) {
                 if (customFullView != null) exitCustomFullscreen();
-                customFullView = view;
-                customFullCb = cb;
+                customFullView = view; customFullCb = cb;
                 rootLayout.addView(view, new FrameLayout.LayoutParams(-1, -1));
                 setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
-                videoFull = true;
-                bars();
+                videoFull = true; bars();
             }
-
-            @Override
-            public void onHideCustomView() {
-                exitCustomFullscreen();
-            }
+            @Override public void onHideCustomView() { exitCustomFullscreen(); }
         });
 
         container.addView(topBar, new LinearLayout.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -810,21 +753,13 @@ public class MainActivity extends Activity {
         browserOverlay.addView(container, new FrameLayout.LayoutParams(-1, -1));
 
         sniffPlayBtn = new Button(this);
-        sniffPlayBtn.setTextColor(Color.WHITE);
-        sniffPlayBtn.setTextSize(13.5f);
-        sniffPlayBtn.setAllCaps(false);
+        sniffPlayBtn.setTextColor(Color.WHITE); sniffPlayBtn.setTextSize(13.5f); sniffPlayBtn.setAllCaps(false);
         GradientDrawable btnBg = new GradientDrawable();
-        btnBg.setColor(0xFFE6002E);
-        btnBg.setCornerRadius(dp(26));
-        btnBg.setStroke(dp(1), 0x55FFFFFF);
-        sniffPlayBtn.setBackground(btnBg);
-        sniffPlayBtn.setPadding(dp(20), dp(12), dp(20), dp(12));
+        btnBg.setColor(0xFFE6002E); btnBg.setCornerRadius(dp(26)); btnBg.setStroke(dp(1), 0x55FFFFFF);
+        sniffPlayBtn.setBackground(btnBg); sniffPlayBtn.setPadding(dp(20), dp(12), dp(20), dp(12));
         sniffPlayBtn.setVisibility(View.GONE);
-
-        FrameLayout.LayoutParams sniffLp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        sniffLp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
-        sniffLp.bottomMargin = dp(24);
+        FrameLayout.LayoutParams sniffLp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        sniffLp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL; sniffLp.bottomMargin = dp(24);
         browserOverlay.addView(sniffPlayBtn, sniffLp);
 
         backBtn.setOnClickListener(v -> { if (browserWeb.canGoBack()) browserWeb.goBack(); });
@@ -835,23 +770,17 @@ public class MainActivity extends Activity {
             String raw = browserUrlInput.getText().toString().trim();
             if (!raw.isEmpty()) {
                 String target = (raw.startsWith("http://") || raw.startsWith("https://"))
-                        ? raw
-                        : (raw.contains(".") && !raw.contains(" ") ? "https://" + raw : "https://www.google.com/search?q=" + Uri.encode(raw));
-                lastSniffedUrl = null;
-                sniffPlayBtn.setVisibility(View.GONE);
-                browserWeb.loadUrl(target);
+                        ? raw : (raw.contains(".") && !raw.contains(" ") ? "https://" + raw : "https://www.google.com/search?q=" + Uri.encode(raw));
+                lastSniffedUrl = null; sniffPlayBtn.setVisibility(View.GONE); browserWeb.loadUrl(target);
             }
             return true;
         });
-
         sniffPlayBtn.setOnClickListener(v -> {
-            String urlToSend = lastSniffedUrl;
-            String titleToSend = lastSniffedTitle != null ? lastSniffedTitle : "Web Stream";
+            String u = lastSniffedUrl, t = lastSniffedTitle != null ? lastSniffedTitle : "Web Stream";
             closeBrowserOverlay();
-            if (urlToSend != null) {
-                String js = "window.onBrowserMediaPicked && window.onBrowserMediaPicked("
-                        + JSONObject.quote(urlToSend) + "," + JSONObject.quote(titleToSend) + ")";
-                web.evaluateJavascript(js, null);
+            if (u != null) {
+                web.evaluateJavascript("window.onBrowserMediaPicked && window.onBrowserMediaPicked("
+                        + JSONObject.quote(u) + "," + JSONObject.quote(t) + ")", null);
             }
         });
 
@@ -861,21 +790,14 @@ public class MainActivity extends Activity {
 
     private Button makeBarBtn(String label) {
         Button b = new Button(this);
-        b.setText(label);
-        b.setTextColor(Color.WHITE);
-        b.setTextSize(16f);
-        b.setBackgroundColor(Color.TRANSPARENT);
-        b.setPadding(dp(8), dp(6), dp(8), dp(6));
-        b.setMinimumWidth(dp(36));
-        b.setMinWidth(dp(36));
+        b.setText(label); b.setTextColor(Color.WHITE); b.setTextSize(16f);
+        b.setBackgroundColor(Color.TRANSPARENT); b.setPadding(dp(8), dp(6), dp(8), dp(6));
+        b.setMinimumWidth(dp(36)); b.setMinWidth(dp(36));
         return b;
     }
 
     private void showSniffButton(String label) {
-        if (sniffPlayBtn != null) {
-            sniffPlayBtn.setText(label);
-            sniffPlayBtn.setVisibility(View.VISIBLE);
-        }
+        if (sniffPlayBtn != null) { sniffPlayBtn.setText(label); sniffPlayBtn.setVisibility(View.VISIBLE); }
     }
 
     private void closeBrowserOverlay() {
@@ -889,25 +811,31 @@ public class MainActivity extends Activity {
 
     @Override
     public void onBackPressed() {
-        if (videoFull && customFullView != null) {
-            exitCustomFullscreen();
-            return;
-        }
+        if (videoFull && customFullView != null) { exitCustomFullscreen(); return; }
         if (browserOverlay != null && browserOverlay.getVisibility() == View.VISIBLE) {
-            if (browserWeb.canGoBack()) browserWeb.goBack();
-            else closeBrowserOverlay();
+            if (browserWeb.canGoBack()) browserWeb.goBack(); else closeBrowserOverlay();
             return;
         }
         web.evaluateJavascript("window.handleAndroidBack ? window.handleAndroidBack() : false", res -> {
-            if (!"true".equals(res)) {
-                runOnUiThread(() -> MainActivity.super.onBackPressed());
-            }
+            if (!"true".equals(res)) runOnUiThread(() -> MainActivity.super.onBackPressed());
         });
     }
 
     @Override
     protected void onActivityResult(int req, int res, Intent data) {
-        if (req != 1 || picker == null) return;
+        if (req == REQ_NATIVE_PLAYER && res == RESULT_OK && data != null) {
+            String id = data.getStringExtra(NativePlayerActivity.RES_ID);
+            double pos = data.getDoubleExtra(NativePlayerActivity.RES_POS, 0.0);
+            double dur = data.getDoubleExtra(NativePlayerActivity.RES_DUR, 0.0);
+            String act = data.getStringExtra(NativePlayerActivity.RES_ACTION);
+            String js = "window.onNativePlayerResult && window.onNativePlayerResult("
+                    + JSONObject.quote(id != null ? id : "") + ","
+                    + pos + "," + dur + ","
+                    + JSONObject.quote(act != null ? act : "close") + ")";
+            runOnUiThread(() -> { if (web != null) web.evaluateJavascript(js, null); });
+            return;
+        }
+        if (req != REQ_FILE_PICKER || picker == null) return;
         Uri[] out;
         if (res == RESULT_OK && data != null && data.getClipData() != null) {
             out = new Uri[data.getClipData().getItemCount()];
@@ -947,6 +875,7 @@ public class MainActivity extends Activity {
                         .put("size", fmtBytes(sz))
                         .put("folder", folder != null && !folder.isEmpty() ? folder : "Phone Storage")
                         .put("type", kind)
+                        .put("contentUri", "content://media/external/" + kind + "/media/" + id)
                         .put("url", "http://127.0.0.1:" + port + "/" + key + "/" + kind + "/media/" + id)
                         .put("thumb", "http://127.0.0.1:" + port + "/" + key + "/thumb/" + kind + "/" + id);
                 out.put(obj);
@@ -955,7 +884,7 @@ public class MainActivity extends Activity {
     }
 
     // =========================================================================
-    // FOREGROUND MEDIA PLAYBACK SERVICE (LOCK-SCREEN & NOTIFICATION PLAYER)
+    // UNIFIED FOREGROUND MEDIA PLAYBACK SERVICE (LOCK-SCREEN & NOTIFICATION)
     // =========================================================================
     public static class MediaPlaybackService extends Service {
         private static final String CH_ID = "tubemx_playback_ch";
@@ -980,8 +909,8 @@ public class MainActivity extends Activity {
                 @Override public void onSkipToPrevious() { forward("prev"); }
                 @Override public void onStop() { forward("stop"); stopSelf(); }
                 @Override public void onSeekTo(long pos) {
-                    MainActivity act = activeInstance;
-                    if (act != null) act.dispatchJsSeek(pos);
+                    MediaCommandTarget t = activeMediaTarget;
+                    if (t != null) t.onMediaSeek(pos);
                 }
             });
             mediaSession.setActive(true);
@@ -995,8 +924,8 @@ public class MainActivity extends Activity {
         }
 
         private void forward(String cmd) {
-            MainActivity act = activeInstance;
-            if (act != null) act.dispatchJsMediaCmd(cmd);
+            MediaCommandTarget t = activeMediaTarget;
+            if (t != null) t.onMediaCommand(cmd);
         }
 
         private void createChannel() {
@@ -1011,55 +940,36 @@ public class MainActivity extends Activity {
             }
         }
 
-        public void refreshFromActivity(MainActivity act) {
-            if (act == null) return;
-            updateAll(act.curTitle, act.curSub, act.isMediaPlaying, act.curDurationMs, act.curPositionMs, act.curArtwork, false);
+        public void refreshFromShared() {
+            updateAll(sharedTitle, sharedSub, sharedPlaying, sharedDurMs, sharedPosMs, sharedArt, false);
         }
 
         @Override
         public int onStartCommand(Intent intent, int flags, int startId) {
             if (intent != null && ACTION_MEDIA_CMD.equals(intent.getAction())) {
                 String cmd = intent.getStringExtra(EXTRA_CMD);
-                if ("stop".equals(cmd)) {
-                    forward("stop");
-                    stopSelf();
-                    return START_NOT_STICKY;
-                }
+                if ("stop".equals(cmd)) { forward("stop"); stopSelf(); return START_NOT_STICKY; }
                 if (cmd != null) forward(cmd);
             }
-
-            MainActivity act = activeInstance;
-            String title = intent != null && intent.hasExtra("title") ? intent.getStringExtra("title") : (act != null ? act.curTitle : "TubeMX Pro");
-            String sub = intent != null && intent.hasExtra("sub") ? intent.getStringExtra("sub") : (act != null ? act.curSub : "Playing media");
-            boolean playing = intent != null && intent.hasExtra("playing") ? intent.getBooleanExtra("playing", false) : (act != null && act.isMediaPlaying);
-            long dur = intent != null && intent.hasExtra("duration") ? intent.getLongExtra("duration", 0) : (act != null ? act.curDurationMs : 0);
-            long pos = intent != null && intent.hasExtra("position") ? intent.getLongExtra("position", 0) : (act != null ? act.curPositionMs : 0);
-            Bitmap art = act != null ? act.curArtwork : null;
-
-            updateAll(title, sub, playing, dur, pos, art, true);
+            updateAll(sharedTitle, sharedSub, sharedPlaying, sharedDurMs, sharedPosMs, sharedArt, true);
             return START_NOT_STICKY;
         }
 
-        private void updateAll(String title, String sub, boolean playing, long dur, long pos, Bitmap art, boolean mustStartForeground) {
+        private void updateAll(String title, String sub, boolean playing, long dur, long pos, Bitmap art, boolean mustStartFg) {
             updateSession(title, sub, playing, dur, pos, art);
-
             String nKey = title + "|" + sub + "|" + playing + "|" + (art != null ? art.hashCode() : 0);
-            if (mustStartForeground || !nKey.equals(lastNotifKey)) {
+            if (mustStartFg || !nKey.equals(lastNotifKey)) {
                 lastNotifKey = nKey;
                 Notification notif = buildNotification(title, sub, playing, art);
                 try {
-                    if (mustStartForeground) {
-                        if (Build.VERSION.SDK_INT >= 29) {
-                            startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
-                        } else {
-                            startForeground(NOTIF_ID, notif);
-                        }
+                    if (mustStartFg) {
+                        if (Build.VERSION.SDK_INT >= 29) startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
+                        else startForeground(NOTIF_ID, notif);
                     } else if (notifManager != null) {
                         notifManager.notify(NOTIF_ID, notif);
                     }
                 } catch (Exception ignored) {}
             }
-
             try {
                 if (wakeLock != null) {
                     if (playing && !wakeLock.isHeld()) wakeLock.acquire(4 * 60 * 60 * 1000L);
@@ -1103,15 +1013,15 @@ public class MainActivity extends Activity {
         }
 
         private Notification buildNotification(String title, String sub, boolean playing, Bitmap art) {
-            Intent openIntent = new Intent(this, MainActivity.class);
-            openIntent.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            Class<?> targetCls = (activeMediaTarget instanceof NativePlayerActivity)
+                    ? NativePlayerActivity.class : MainActivity.class;
+            Intent openIntent = new Intent(this, targetCls);
+            openIntent.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
             int f = PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0);
             PendingIntent contentPi = PendingIntent.getActivity(this, 10, openIntent, f);
 
             Notification.Builder nb = Build.VERSION.SDK_INT >= 26
-                    ? new Notification.Builder(this, CH_ID)
-                    : new Notification.Builder(this);
-
+                    ? new Notification.Builder(this, CH_ID) : new Notification.Builder(this);
             nb.setContentTitle(title != null ? title : "TubeMX Pro")
                     .setContentText(sub != null ? sub : "Background Play")
                     .setSmallIcon(playing ? android.R.drawable.ic_media_play : android.R.drawable.ic_media_pause)
@@ -1125,43 +1035,53 @@ public class MainActivity extends Activity {
                             playing ? "Pause" : "Play", svcAction("toggle", 22))
                     .addAction(android.R.drawable.ic_media_next, "Next", svcAction("next", 23))
                     .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Stop", svcAction("stop", 24));
-
             if (art != null) nb.setLargeIcon(art);
-            Notification.MediaStyle style = new Notification.MediaStyle()
+            nb.setStyle(new Notification.MediaStyle()
                     .setMediaSession(mediaSession.getSessionToken())
-                    .setShowActionsInCompactView(0, 1, 2);
-            nb.setStyle(style);
+                    .setShowActionsInCompactView(0, 1, 2));
             return nb.build();
         }
 
-        @Override
-        public void onTaskRemoved(Intent rootIntent) {
-            stopSelf();
-            super.onTaskRemoved(rootIntent);
-        }
-
+        @Override public void onTaskRemoved(Intent rootIntent) { stopSelf(); super.onTaskRemoved(rootIntent); }
         @Override
         public void onDestroy() {
             if (activeService == this) activeService = null;
             try { if (wakeLock != null && wakeLock.isHeld()) wakeLock.release(); } catch (Exception ignored) {}
-            if (mediaSession != null) {
-                mediaSession.setActive(false);
-                mediaSession.release();
-                mediaSession = null;
-            }
+            if (mediaSession != null) { mediaSession.setActive(false); mediaSession.release(); mediaSession = null; }
             super.onDestroy();
         }
-
-        @Override
-        public IBinder onBind(Intent intent) {
-            return null;
-        }
+        @Override public IBinder onBind(Intent intent) { return null; }
     }
 
     // =========================================================================
     // JAVASCRIPT <-> ANDROID NATIVE BRIDGE
     // =========================================================================
     class Bridge {
+        @JavascriptInterface
+        public boolean hasNativeMedia3() { return true; }
+
+        @JavascriptInterface
+        public void openNativePlayer(String id, String url, String title, String sub, String thumbUrl,
+                                     boolean audioOnly, double resumeSec, int skipSec,
+                                     boolean bgPlay, boolean autoPip, boolean preferFfmpeg) {
+            runOnUiThread(() -> {
+                isMediaPlaying = false;
+                Intent i = new Intent(MainActivity.this, NativePlayerActivity.class);
+                i.putExtra(NativePlayerActivity.EXTRA_ID, id);
+                i.putExtra(NativePlayerActivity.EXTRA_URL, url);
+                i.putExtra(NativePlayerActivity.EXTRA_TITLE, title);
+                i.putExtra(NativePlayerActivity.EXTRA_SUB, sub);
+                i.putExtra(NativePlayerActivity.EXTRA_THUMB, thumbUrl);
+                i.putExtra(NativePlayerActivity.EXTRA_AUDIO_ONLY, audioOnly);
+                i.putExtra(NativePlayerActivity.EXTRA_RESUME_SEC, resumeSec);
+                i.putExtra(NativePlayerActivity.EXTRA_SKIP_SEC, skipSec);
+                i.putExtra(NativePlayerActivity.EXTRA_BG_PLAY, bgPlay);
+                i.putExtra(NativePlayerActivity.EXTRA_AUTO_PIP, autoPip);
+                i.putExtra(NativePlayerActivity.EXTRA_PREFER_FFMPEG, preferFfmpeg);
+                startActivityForResult(i, REQ_NATIVE_PLAYER);
+            });
+        }
+
         @JavascriptInterface
         public int getStatusBarHeight() {
             return Math.round(getStatusBarPx() / getResources().getDisplayMetrics().density);
@@ -1176,20 +1096,15 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void enterPiP() {
             runOnUiThread(() -> {
-                if (isAudioOnly) {
-                    startOrUpdateBgService();
-                    moveTaskToBack(true);
-                } else {
-                    enterPipNow(true);
-                }
+                if (isAudioOnly) { startOrUpdateBgService(); moveTaskToBack(true); }
+                else enterPipNow(true);
             });
         }
 
         @JavascriptInterface
         public void updatePlaybackState(String title, String sub, String thumbUrl,
                                         boolean playing, boolean audioOnlyMode,
-                                        double durSec, double posSec,
-                                        int vidW, int vidH,
+                                        double durSec, double posSec, int vidW, int vidH,
                                         boolean bgOn, boolean autoPipOn) {
             curTitle = (title != null && !title.isEmpty()) ? title : "TubeMX Pro";
             curSub = (sub != null && !sub.isEmpty()) ? sub : "TubeMX Pro";
@@ -1202,19 +1117,13 @@ public class MainActivity extends Activity {
             bgPlayEnabled = bgOn;
             autoPipEnabled = autoPipOn;
 
-            if (!curThumbUrl.isEmpty() && !curThumbUrl.equals(curArtworkUrl)) {
-                loadArtworkAsync(curThumbUrl);
-            } else if (curThumbUrl.isEmpty()) {
-                curArtwork = null;
-                curArtworkUrl = "";
-            }
+            if (!curThumbUrl.isEmpty() && !curThumbUrl.equals(curArtworkUrl)) loadArtworkAsync(curThumbUrl);
+            else if (curThumbUrl.isEmpty()) { curArtwork = null; curArtworkUrl = ""; }
 
             runOnUiThread(() -> {
                 if (playing) requestFocusIfNeeded();
                 updatePipParamsSafe();
-                if (playing || activeService != null) {
-                    startOrUpdateBgService();
-                }
+                if (playing || activeService != null) startOrUpdateBgService();
             });
         }
 
@@ -1223,18 +1132,13 @@ public class MainActivity extends Activity {
             isMediaPlaying = false;
             runOnUiThread(() -> {
                 updatePipParamsSafe();
-                stopBgService();
+                stopExternalMediaService(MainActivity.this);
                 abandonFocus();
             });
         }
 
         @JavascriptInterface
-        public void setImmersive(boolean on) {
-            runOnUiThread(() -> {
-                immersive = on;
-                bars();
-            });
-        }
+        public void setImmersive(boolean on) { runOnUiThread(() -> { immersive = on; bars(); }); }
 
         @JavascriptInterface
         public void setKeepScreenOn(boolean on) {
@@ -1249,18 +1153,14 @@ public class MainActivity extends Activity {
             runOnUiThread(() -> {
                 ensureBrowserOverlay();
                 String target = (url == null || url.trim().isEmpty()) ? "https://m.youtube.com" : url.trim();
-                lastSniffedUrl = null;
-                sniffPlayBtn.setVisibility(View.GONE);
+                lastSniffedUrl = null; sniffPlayBtn.setVisibility(View.GONE);
                 browserOverlay.setVisibility(View.VISIBLE);
                 browserUrlInput.setText(target);
                 browserWeb.loadUrl(target);
             });
         }
 
-        @JavascriptInterface
-        public void closeBrowser() {
-            runOnUiThread(() -> closeBrowserOverlay());
-        }
+        @JavascriptInterface public void closeBrowser() { runOnUiThread(() -> closeBrowserOverlay()); }
 
         @JavascriptInterface
         public void openExternalPlayer(String url, String title) {
@@ -1277,19 +1177,13 @@ public class MainActivity extends Activity {
         public void requestStoragePermission() {
             List<String> need = new ArrayList<>();
             if (Build.VERSION.SDK_INT >= 33) {
-                if (checkSelfPermission("android.permission.READ_MEDIA_VIDEO") != PackageManager.PERMISSION_GRANTED)
-                    need.add("android.permission.READ_MEDIA_VIDEO");
-                if (checkSelfPermission("android.permission.READ_MEDIA_AUDIO") != PackageManager.PERMISSION_GRANTED)
-                    need.add("android.permission.READ_MEDIA_AUDIO");
-                if (checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED)
-                    need.add("android.permission.POST_NOTIFICATIONS");
+                if (checkSelfPermission("android.permission.READ_MEDIA_VIDEO") != PackageManager.PERMISSION_GRANTED) need.add("android.permission.READ_MEDIA_VIDEO");
+                if (checkSelfPermission("android.permission.READ_MEDIA_AUDIO") != PackageManager.PERMISSION_GRANTED) need.add("android.permission.READ_MEDIA_AUDIO");
+                if (checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED) need.add("android.permission.POST_NOTIFICATIONS");
             } else {
-                if (checkSelfPermission("android.permission.READ_EXTERNAL_STORAGE") != PackageManager.PERMISSION_GRANTED)
-                    need.add("android.permission.READ_EXTERNAL_STORAGE");
+                if (checkSelfPermission("android.permission.READ_EXTERNAL_STORAGE") != PackageManager.PERMISSION_GRANTED) need.add("android.permission.READ_EXTERNAL_STORAGE");
             }
-            if (!need.isEmpty()) {
-                runOnUiThread(() -> requestPermissions(need.toArray(new String[0]), 2));
-            }
+            if (!need.isEmpty()) runOnUiThread(() -> requestPermissions(need.toArray(new String[0]), 2));
         }
 
         @JavascriptInterface
