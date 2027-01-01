@@ -13,7 +13,6 @@ import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
-import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.graphics.ColorMatrix;
 import android.graphics.ColorMatrixColorFilter;
@@ -24,7 +23,6 @@ import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.Icon;
 import android.media.AudioManager;
-import android.media.audiofx.LoudnessEnhancer;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -37,144 +35,130 @@ import android.view.GestureDetector;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.ScaleGestureDetector;
+import android.view.SurfaceView;
 import android.view.TextureView;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.widget.Button;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
+import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
-import androidx.media3.common.MediaItem;
 import androidx.media3.common.MimeTypes;
-import androidx.media3.common.PlaybackException;
 import androidx.media3.common.PlaybackParameters;
 import androidx.media3.common.Player;
 import androidx.media3.common.TrackGroup;
 import androidx.media3.common.TrackSelectionOverride;
 import androidx.media3.common.TrackSelectionParameters;
 import androidx.media3.common.Tracks;
-import androidx.media3.common.VideoSize;
 import androidx.media3.common.text.CueGroup;
-import androidx.media3.datasource.DefaultDataSource;
-import androidx.media3.datasource.DefaultHttpDataSource;
-import androidx.media3.exoplayer.DefaultRenderersFactory;
 import androidx.media3.exoplayer.ExoPlayer;
-import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
 import androidx.media3.ui.SubtitleView;
 
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.BufferedReader;
 import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.net.URLEncoder;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
-// TubeMX Pro v14 — Native AndroidX Media3 (ExoPlayer) + Jellyfin FFmpeg Decoder Player
-// Supports 4K/8K HW MediaCodec + FFmpeg Software Audio (AC3, E-AC3, DTS, TrueHD, ALAC, FLAC, Opus),
-// Dual-Audio Track Switch, Embedded + External Subtitles, GPU Color Modes, 200% LoudnessEnhancer,
-// Hardware Brightness/Volume Gestures, Pinch-to-Zoom, Native PiP, Song|Video Switch & Background Play.
-public class NativePlayerActivity extends Activity implements MainActivity.MediaCommandTarget {
-    public static final String EXTRA_ID = "id";
-    public static final String EXTRA_URL = "url";
-    public static final String EXTRA_TITLE = "title";
-    public static final String EXTRA_SUB = "sub";
-    public static final String EXTRA_THUMB = "thumb";
-    public static final String EXTRA_AUDIO_ONLY = "audioOnly";
-    public static final String EXTRA_RESUME_SEC = "resumeSec";
-    public static final String EXTRA_SKIP_SEC = "skipSec";
-    public static final String EXTRA_BG_PLAY = "bgPlay";
-    public static final String EXTRA_AUTO_PIP = "autoPip";
-    public static final String EXTRA_PREFER_FFMPEG = "preferFfmpeg";
-
-    public static final String RES_ID = "res_id";
-    public static final String RES_POS = "res_pos";
-    public static final String RES_DUR = "res_dur";
-    public static final String RES_ACTION = "res_action";
+// TubeMX Pro v15 — Dual-Mode Native Player:
+// 1. 4K 60fps Zero-Copy Hardware SurfaceView Video Player + Dynamic GPU ColorMatrix TextureView
+// 2. Full Apple Music Style Audio Player + Live Synced Lyrics (LRCLIB Auto-Fetch + Local .lrc)
+// 3. Dolby Atmos / Spatial 3D / Dolby Digital Enhancement + Dual-Audio + Subtitles + PiP
+// 4. Attached to Service-Owned ExoPlayer -> Exiting NEVER stops background audio!
+public class NativePlayerActivity extends Activity implements MainActivity.PlayerUiListener {
+    public static final String EXTRA_ATTACH_EXISTING = "attachExisting";
 
     private static final int REQ_SUBTITLE = 301;
+    private static final int REQ_LRC_FILE = 302;
     private static final String ACTION_PIP_CMD = "com.tubemx.pro.NATIVE_PIP_CMD";
 
-    // Media3 Player & Audio Boost
-    private ExoPlayer player;
-    private LoudnessEnhancer loudnessEnhancer;
     private AudioManager audioManager;
 
-    // Input State
-    private String itemId = "";
-    private String mediaUrl = "";
-    private String mediaTitle = "TubeMX Pro";
-    private String mediaSub = "Media3 + FFmpeg";
-    private String thumbUrl = "";
-    private boolean isAudioOnly = false;
-    private long resumeMs = 0;
-    private int skipSec = 10;
-    private boolean bgPlayEnabled = true;
-    private boolean autoPipEnabled = true;
-    private boolean preferFfmpeg = false;
-
-    // Runtime Player State
-    private int videoW = 16, videoH = 9;
-    private float pixelRatio = 1f;
+    // Video Surface State (SurfaceView = 0-copy 4K60fps; TextureView = GPU ColorMatrix)
     private int fitMode = 0; // 0:Fit, 1:Fill/Crop, 2:Stretch, 3:16:9, 4:4:3
     private final String[] FIT_NAMES = {"Fit to Screen", "Fill / Crop", "Stretch", "16:9", "4:3"};
     private float zoomScale = 1f;
-    private float playbackSpeed = 1f;
+    private int colorModeIdx = 0;
+    private final String[] COLOR_NAMES = {
+            "Standard (0-Copy 60fps)", "Apple Vivid P3", "Apple TV HDR", "Dolby Cinema",
+            "Warm Natural", "Cool Crisp", "Night Eye Care", "High Contrast", "Noir B&W"
+    };
+    private final String[] FX_NAMES = {
+            "Lossless Direct (Off)", "Dolby Atmos / Spatial 3D", "Dolby Digital Cinema",
+            "Apple Enhance Dialogue", "Deep Bass Studio"
+    };
+
+    // Runtime UI State
     private boolean isLocked = false;
     private int unlockTaps = 0;
     private boolean controlsVisible = true;
-    private boolean isSeeking = false;
+    private boolean isSeekingVideo = false;
+    private boolean isSeekingAudio = false;
     private boolean inPipMode = false;
     private boolean exitedPipRecently = false;
-    private boolean isInForeground = true;
+    private boolean lyricsVisible = false;
     private int brightPct = 70;
     private int volPct = 100;
-    private int colorModeIdx = 0;
-    private Uri externalSubUri = null;
-    private String externalSubMime = MimeTypes.APPLICATION_SUBRIP;
-    private String resultAction = "close";
     private boolean receiverRegistered = false;
-    private Bitmap artworkBmp = null;
+    private String lastLyricsTrackId = "";
+    private Bitmap lastBgBmp = null;
 
-    // Sleep Timer
-    private long sleepEndAt = 0;
-    private boolean sleepAtEnd = false;
-    private final Runnable sleepFire = () -> {
-        sleepEndAt = 0;
-        if (player != null) player.pause();
-        showOsd("Sleep Timer: Paused");
-    };
+    // Synced Lyrics Data
+    private static class LyricLine {
+        final long timeMs;
+        final String text;
+        LyricLine(long t, String s) { timeMs = t; text = s; }
+    }
+    private final List<LyricLine> lyricLines = new ArrayList<>();
+    private final List<TextView> lyricViews = new ArrayList<>();
+    private int activeLyricIdx = -1;
 
-    // GPU Hardware Color Modes (Display-P3 inspired, zero reddish skin oversaturation)
-    private final String[] COLOR_NAMES = {
-            "Standard", "Apple Vivid P3", "Apple TV HDR", "Dolby Cinema",
-            "Warm Natural", "Cool Crisp", "Night Eye Care", "High Contrast", "Noir B&W"
-    };
-
-    // UI Views
+    // Root & Video Mode Views
     private FrameLayout root;
-    private TextureView videoView;
+    private FrameLayout videoRoot;
+    private SurfaceView surfaceView;
+    private TextureView textureView;
     private SubtitleView subtitleView;
     private ProgressBar loadingSpinner;
-    private LinearLayout audioOnlyOverlay;
-    private ImageView audioCoverImg;
-    private TextView audioCodecBadge, audioTitleTxt;
-    private FrameLayout overlay;
-    private TextView titleView, codecPill, timeCur, timeDur, speedBtn, fitBtn, decoderBtn, osdView, unlockBtn;
-    private Button songModeBtn, videoModeBtn, playPauseBtn;
-    private SeekBar seekBar;
+    private FrameLayout videoOverlay;
+    private TextView vTitleView, vCodecPill, vTimeCur, vTimeDur, vSpeedBtn, vFitBtn, vDecoderBtn, vDolbyBtn, osdView, unlockBtn;
+    private Button vSongBtn, vVideoBtn, vPlayPauseBtn;
+    private SeekBar vSeekBar;
     private LinearLayout brightHud, volHud;
     private View brightFill, volFill;
     private TextView brightValTxt, volValTxt;
+
+    // Apple Music Mode Views (Portrait, Dynamic Gradient, Art + Synced Lyrics)
+    private LinearLayout amRoot;
+    private LinearLayout amArtSection, amLyricsSection, amLyricsContainer;
+    private ScrollView amLyricsScroll;
+    private ImageView amBigCover, amSmallCover;
+    private TextView amBigTitle, amBigArtist, amSmallTitle, amSmallArtist;
+    private TextView amTimeCur, amTimeRem, amQualityBadge, amLyricsStatus;
+    private Button amSongBtn, amVideoBtn, amPlayPauseBtn;
+    private TextView amLyricsTabBtn, amDolbyTabBtn;
+    private LinearLayout amModeToggleWrap;
+    private SeekBar amSeekBar, amVolBar;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable hideControlsRun = () -> setControlsVisible(false);
@@ -183,15 +167,15 @@ public class NativePlayerActivity extends Activity implements MainActivity.Media
     private final Runnable progressTick = new Runnable() {
         @Override
         public void run() {
-            updateProgressUI();
-            handler.postDelayed(this, 500);
+            updateProgressAndLyrics();
+            handler.postDelayed(this, 300);
         }
     };
 
-    // Gesture Detectors
+    // Gestures for Video Mode
     private GestureDetector gestureDetector;
     private ScaleGestureDetector scaleDetector;
-    private int swipeMode = 0; // 0:none, 1:bright, 2:vol, 3:hold2x
+    private int swipeMode = 0;
     private float swipeStartY = 0;
     private int swipeStartVal = 0;
     private float speedBeforeHold = 1f;
@@ -203,17 +187,27 @@ public class NativePlayerActivity extends Activity implements MainActivity.Media
         public void onReceive(Context ctx, Intent intent) {
             if (intent == null) return;
             String cmd = intent.getStringExtra(MainActivity.EXTRA_CMD);
-            if (cmd != null) onMediaCommand(cmd);
+            if (cmd != null) MainActivity.sendServiceCmd(NativePlayerActivity.this, cmd);
         }
     };
 
-    private int dp(int v) {
-        return Math.round(v * getResources().getDisplayMetrics().density);
+    private int dp(int v) { return Math.round(v * getResources().getDisplayMetrics().density); }
+
+    private int getStatusBarPx() {
+        int resId = getResources().getIdentifier("status_bar_height", "dimen", "android");
+        return resId > 0 ? getResources().getDimensionPixelSize(resId) : dp(28);
     }
 
-    private void applyImmersive() {
-        getWindow().getDecorView().setSystemUiVisibility(5894);
+    private void applySystemBars() {
+        if (MainActivity.sharedAudioOnly && !inPipMode) {
+            getWindow().getDecorView().setSystemUiVisibility(
+                    View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN);
+        } else {
+            getWindow().getDecorView().setSystemUiVisibility(5894);
+        }
     }
+
+    private ExoPlayer getPlayer() { return MainActivity.sharedPlayer; }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -224,48 +218,38 @@ public class NativePlayerActivity extends Activity implements MainActivity.Media
         getWindow().setBackgroundDrawable(new ColorDrawable(Color.BLACK));
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
         getWindow().setStatusBarColor(Color.TRANSPARENT);
-        getWindow().setNavigationBarColor(Color.BLACK);
+        getWindow().setNavigationBarColor(Color.TRANSPARENT);
         if (Build.VERSION.SDK_INT >= 28) {
             WindowManager.LayoutParams lp = getWindow().getAttributes();
             lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
             getWindow().setAttributes(lp);
         }
-        applyImmersive();
 
-        readIntent(getIntent());
-        readInitialHardwareState();
-        buildUI();
-        setupGestures();
+        readHardwareState();
+        buildRootUI();
+        setupVideoGestures();
 
         IntentFilter f = new IntentFilter(ACTION_PIP_CMD);
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(pipReceiver, f, Context.RECEIVER_NOT_EXPORTED);
         else registerReceiver(pipReceiver, f);
         receiverRegistered = true;
 
-        MainActivity.registerMediaTarget(this);
-        loadArtworkAsync(thumbUrl);
-        initExoPlayer(resumeMs);
-        setAudioOnlyMode(isAudioOnly, false);
+        MainActivity.setUiListener(this);
+        attachVideoOutputSurface();
+        refreshAllUI();
         handler.post(progressTick);
         scheduleHideControls();
     }
 
-    private void readIntent(Intent i) {
-        if (i == null) return;
-        itemId = i.getStringExtra(EXTRA_ID) != null ? i.getStringExtra(EXTRA_ID) : "";
-        mediaUrl = i.getStringExtra(EXTRA_URL) != null ? i.getStringExtra(EXTRA_URL) : "";
-        mediaTitle = i.getStringExtra(EXTRA_TITLE) != null ? i.getStringExtra(EXTRA_TITLE) : "TubeMX Pro";
-        mediaSub = i.getStringExtra(EXTRA_SUB) != null ? i.getStringExtra(EXTRA_SUB) : "Media3 + FFmpeg";
-        thumbUrl = i.getStringExtra(EXTRA_THUMB) != null ? i.getStringExtra(EXTRA_THUMB) : "";
-        isAudioOnly = i.getBooleanExtra(EXTRA_AUDIO_ONLY, false);
-        resumeMs = Math.max(0L, Math.round(i.getDoubleExtra(EXTRA_RESUME_SEC, 0.0) * 1000.0));
-        skipSec = Math.max(5, i.getIntExtra(EXTRA_SKIP_SEC, 10));
-        bgPlayEnabled = i.getBooleanExtra(EXTRA_BG_PLAY, true);
-        autoPipEnabled = i.getBooleanExtra(EXTRA_AUTO_PIP, true);
-        preferFfmpeg = i.getBooleanExtra(EXTRA_PREFER_FFMPEG, false);
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        attachVideoOutputSurface();
+        refreshAllUI();
     }
 
-    private void readInitialHardwareState() {
+    private void readHardwareState() {
         try {
             float own = getWindow().getAttributes().screenBrightness;
             float sys = own >= 0 ? own : (Settings.System.getInt(getContentResolver(), Settings.System.SCREEN_BRIGHTNESS, 140) / 255f);
@@ -274,13 +258,11 @@ public class NativePlayerActivity extends Activity implements MainActivity.Media
         try {
             int max = Math.max(1, audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC));
             int cur = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC);
-            volPct = Math.round((cur / (float) max) * 100f);
+            int hw = Math.round((cur / (float) max) * 100f);
+            volPct = (MainActivity.sharedVolBoostPct > 100 && hw >= 98) ? MainActivity.sharedVolBoostPct : hw;
         } catch (Exception ignored) { volPct = 100; }
     }
 
-    // =========================================================================
-    // BUILD YOUTUBE GLASS + MX PLAYER NATIVE INTERFACE (ZERO XML)
-    // =========================================================================
     private GradientDrawable pillBg(int color, int radiusDp, int strokeColor) {
         GradientDrawable d = new GradientDrawable();
         d.setColor(color);
@@ -293,277 +275,13 @@ public class NativePlayerActivity extends Activity implements MainActivity.Media
         TextView tv = new TextView(this);
         tv.setText(text);
         tv.setTextColor(Color.WHITE);
-        tv.setTextSize(12.5f);
+        tv.setTextSize(12f);
         tv.setTypeface(null, Typeface.BOLD);
         tv.setGravity(Gravity.CENTER);
-        tv.setPadding(dp(11), dp(7), dp(11), dp(7));
+        tv.setPadding(dp(10), dp(7), dp(10), dp(7));
         tv.setBackground(pillBg(0x66000000, 18, 0x33FFFFFF));
         tv.setOnClickListener(onClick);
         return tv;
-    }
-
-    private void buildUI() {
-        root = new FrameLayout(this);
-        root.setBackgroundColor(Color.BLACK);
-
-        // 1. Hardware-Accelerated TextureView for ExoPlayer (supports GPU ColorMatrix + Zoom/Fit)
-        videoView = new TextureView(this);
-        FrameLayout.LayoutParams vLp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER);
-        root.addView(videoView, vLp);
-        videoView.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> updateVideoTransform());
-
-        // 2. Native Media3 SubtitleView (supports MKV/MP4 embedded + .srt/.vtt/.ass)
-        subtitleView = new SubtitleView(this);
-        subtitleView.setUserDefaultStyle();
-        subtitleView.setUserDefaultTextSize();
-        FrameLayout.LayoutParams subLp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
-        subLp.bottomMargin = dp(24);
-        root.addView(subtitleView, subLp);
-
-        // 3. Opaque Song / Audio-Only Stage (Zero video bleed)
-        audioOnlyOverlay = new LinearLayout(this);
-        audioOnlyOverlay.setOrientation(LinearLayout.VERTICAL);
-        audioOnlyOverlay.setGravity(Gravity.CENTER);
-        audioOnlyOverlay.setBackgroundColor(0xFF0A0A0F);
-        audioOnlyOverlay.setPadding(dp(24), dp(24), dp(24), dp(24));
-        audioOnlyOverlay.setVisibility(View.GONE);
-
-        audioCoverImg = new ImageView(this);
-        audioCoverImg.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        audioCoverImg.setBackground(pillBg(0xFF1D1D28, 18, 0x33FFFFFF));
-        audioCoverImg.setClipToOutline(true);
-        LinearLayout.LayoutParams covLp = new LinearLayout.LayoutParams(dp(120), dp(120));
-        covLp.bottomMargin = dp(14);
-        audioOnlyOverlay.addView(audioCoverImg, covLp);
-
-        audioCodecBadge = new TextView(this);
-        audioCodecBadge.setText("MEDIA3 + FFMPEG • HI-RES AUDIO");
-        audioCodecBadge.setTextColor(0xFFFBBF24);
-        audioCodecBadge.setTextSize(11f);
-        audioCodecBadge.setTypeface(null, Typeface.BOLD);
-        audioCodecBadge.setPadding(dp(10), dp(4), dp(10), dp(4));
-        audioCodecBadge.setBackground(pillBg(0x33F59E0B, 14, 0x66F59E0B));
-        audioOnlyOverlay.addView(audioCodecBadge);
-
-        audioTitleTxt = new TextView(this);
-        audioTitleTxt.setText(mediaTitle);
-        audioTitleTxt.setTextColor(Color.WHITE);
-        audioTitleTxt.setTextSize(16f);
-        audioTitleTxt.setTypeface(null, Typeface.BOLD);
-        audioTitleTxt.setGravity(Gravity.CENTER);
-        audioTitleTxt.setMaxLines(2);
-        audioTitleTxt.setEllipsize(TextUtils.TruncateAt.END);
-        LinearLayout.LayoutParams atLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        atLp.topMargin = dp(10);
-        audioOnlyOverlay.addView(audioTitleTxt, atLp);
-        root.addView(audioOnlyOverlay, new FrameLayout.LayoutParams(-1, -1));
-
-        // 4. Buffering Spinner
-        loadingSpinner = new ProgressBar(this);
-        loadingSpinner.setVisibility(View.VISIBLE);
-        root.addView(loadingSpinner, new FrameLayout.LayoutParams(dp(44), dp(44), Gravity.CENTER));
-
-        // 5. YouTube Glass Overlay
-        overlay = new FrameLayout(this);
-        GradientDrawable scrim = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[]{0xBB000000, 0x12000000, 0x18000000, 0xCC000000});
-        overlay.setBackground(scrim);
-
-        // Top Bar
-        LinearLayout topBar = new LinearLayout(this);
-        topBar.setOrientation(LinearLayout.HORIZONTAL);
-        topBar.setGravity(Gravity.CENTER_VERTICAL);
-        topBar.setPadding(dp(12), dp(14), dp(12), dp(10));
-
-        TextView backBtn = makePillBtn("←", v -> finishWithResult("close"));
-        topBar.addView(backBtn);
-
-        // Song | Video Segmented Toggle
-        LinearLayout segWrap = new LinearLayout(this);
-        segWrap.setOrientation(LinearLayout.HORIZONTAL);
-        segWrap.setBackground(pillBg(0x88000000, 20, 0x33FFFFFF));
-        segWrap.setPadding(dp(2), dp(2), dp(2), dp(2));
-        LinearLayout.LayoutParams segLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        segLp.leftMargin = dp(8);
-
-        songModeBtn = makeSegBtn("Song", v -> setAudioOnlyMode(true, true));
-        videoModeBtn = makeSegBtn("Video", v -> setAudioOnlyMode(false, true));
-        segWrap.addView(songModeBtn);
-        segWrap.addView(videoModeBtn);
-        topBar.addView(segWrap, segLp);
-
-        titleView = new TextView(this);
-        titleView.setText(mediaTitle);
-        titleView.setTextColor(Color.WHITE);
-        titleView.setTextSize(14f);
-        titleView.setTypeface(null, Typeface.BOLD);
-        titleView.setSingleLine(true);
-        titleView.setEllipsize(TextUtils.TruncateAt.END);
-        LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        tLp.leftMargin = dp(10);
-        tLp.rightMargin = dp(8);
-        topBar.addView(titleView, tLp);
-
-        TextView audioTrackBtn = makePillBtn("♫ Audio", v -> showAudioTrackDialog());
-        TextView subTrackBtn = makePillBtn("CC", v -> showSubtitleDialog());
-        TextView colorBtn = makePillBtn("✨", v -> showColorModeDialog());
-        TextView pipBtn = makePillBtn("⧉", v -> triggerPiP());
-        TextView moreBtn = makePillBtn("⚙", v -> showMoreMenuDialog());
-
-        addTopSpacing(topBar, audioTrackBtn);
-        addTopSpacing(topBar, subTrackBtn);
-        addTopSpacing(topBar, colorBtn);
-        addTopSpacing(topBar, pipBtn);
-        addTopSpacing(topBar, moreBtn);
-
-        overlay.addView(topBar, new FrameLayout.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP));
-
-        // Center Controls (Lock on Left + Prev / Play-Pause / Next)
-        TextView lockBtn = makePillBtn("🔒", v -> lockScreen());
-        FrameLayout.LayoutParams lockLp = new FrameLayout.LayoutParams(dp(42), dp(42), Gravity.START | Gravity.CENTER_VERTICAL);
-        lockLp.leftMargin = dp(14);
-        overlay.addView(lockBtn, lockLp);
-
-        LinearLayout centerRow = new LinearLayout(this);
-        centerRow.setOrientation(LinearLayout.HORIZONTAL);
-        centerRow.setGravity(Gravity.CENTER);
-
-        Button prevBtn = makeCircleBtn("⏮", 46, v -> finishWithResult("prev"));
-        playPauseBtn = makeCircleBtn("⏸", 62, v -> togglePlay());
-        Button nextBtn = makeCircleBtn("⏭", 46, v -> finishWithResult("next"));
-
-        LinearLayout.LayoutParams midLp = new LinearLayout.LayoutParams(dp(62), dp(62));
-        midLp.leftMargin = dp(24);
-        midLp.rightMargin = dp(24);
-        centerRow.addView(prevBtn, new LinearLayout.LayoutParams(dp(46), dp(46)));
-        centerRow.addView(playPauseBtn, midLp);
-        centerRow.addView(nextBtn, new LinearLayout.LayoutParams(dp(46), dp(46)));
-        overlay.addView(centerRow, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
-
-        // Bottom Controls (Time + Pills + Red YouTube Seekbar)
-        LinearLayout bottomWrap = new LinearLayout(this);
-        bottomWrap.setOrientation(LinearLayout.VERTICAL);
-        bottomWrap.setPadding(dp(14), dp(8), dp(14), dp(14));
-
-        LinearLayout metaRow = new LinearLayout(this);
-        metaRow.setOrientation(LinearLayout.HORIZONTAL);
-        metaRow.setGravity(Gravity.CENTER_VERTICAL);
-
-        timeCur = new TextView(this);
-        timeCur.setText("0:00");
-        timeCur.setTextColor(Color.WHITE);
-        timeCur.setTextSize(12.5f);
-        timeCur.setTypeface(null, Typeface.BOLD);
-
-        TextView slash = new TextView(this);
-        slash.setText(" / ");
-        slash.setTextColor(0xAAFFFFFF);
-        slash.setTextSize(12f);
-
-        timeDur = new TextView(this);
-        timeDur.setText("0:00");
-        timeDur.setTextColor(0xDDFFFFFF);
-        timeDur.setTextSize(12.5f);
-
-        codecPill = new TextView(this);
-        codecPill.setText("MEDIA3");
-        codecPill.setTextColor(0xFFFBBF24);
-        codecPill.setTextSize(10.5f);
-        codecPill.setTypeface(null, Typeface.BOLD);
-        codecPill.setPadding(dp(7), dp(2), dp(7), dp(2));
-        codecPill.setBackground(pillBg(0x33F59E0B, 8, 0x55F59E0B));
-        codecPill.setOnClickListener(v -> showCodecInfoDialog());
-        LinearLayout.LayoutParams cpLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        cpLp.leftMargin = dp(10);
-
-        View spacer = new View(this);
-        metaRow.addView(timeCur);
-        metaRow.addView(slash);
-        metaRow.addView(timeDur);
-        metaRow.addView(codecPill, cpLp);
-        metaRow.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
-
-        decoderBtn = makePillBtn(preferFfmpeg ? "FFmpeg" : "HW+", v -> toggleDecoderMode());
-        speedBtn = makePillBtn("1x", v -> showSpeedDialog());
-        fitBtn = makePillBtn("Fit", v -> cycleFitMode());
-        TextView rotBtn = makePillBtn("↻", v -> toggleOrientation());
-
-        addTopSpacing(metaRow, decoderBtn);
-        addTopSpacing(metaRow, speedBtn);
-        addTopSpacing(metaRow, fitBtn);
-        addTopSpacing(metaRow, rotBtn);
-        bottomWrap.addView(metaRow);
-
-        seekBar = new SeekBar(this);
-        seekBar.setMax(1000);
-        seekBar.getProgressDrawable().setTint(0xFFFF0033);
-        seekBar.getThumb().setTint(0xFFFF0033);
-        seekBar.setPadding(dp(4), dp(8), dp(4), dp(4));
-        seekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            @Override
-            public void onProgressChanged(SeekBar sb, int progress, boolean fromUser) {
-                if (fromUser && player != null && player.getDuration() > 0) {
-                    long target = (player.getDuration() * progress) / 1000L;
-                    timeCur.setText(fmtTime(target));
-                    showOsd(fmtTime(target));
-                }
-            }
-            @Override public void onStartTrackingTouch(SeekBar sb) { isSeeking = true; handler.removeCallbacks(hideControlsRun); }
-            @Override
-            public void onStopTrackingTouch(SeekBar sb) {
-                if (player != null && player.getDuration() > 0) {
-                    long target = (player.getDuration() * sb.getProgress()) / 1000L;
-                    player.seekTo(target);
-                }
-                isSeeking = false;
-                scheduleHideControls();
-                syncServiceState();
-            }
-        });
-        bottomWrap.addView(seekBar, new LinearLayout.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT));
-        overlay.addView(bottomWrap, new FrameLayout.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM));
-
-        root.addView(overlay, new FrameLayout.LayoutParams(-1, -1));
-
-        // 6. Center Frosted OSD Pill
-        osdView = new TextView(this);
-        osdView.setTextColor(Color.WHITE);
-        osdView.setTextSize(14f);
-        osdView.setTypeface(null, Typeface.BOLD);
-        osdView.setPadding(dp(18), dp(9), dp(18), dp(9));
-        osdView.setBackground(pillBg(0xCC121218, 24, 0x44FFFFFF));
-        osdView.setVisibility(View.GONE);
-        root.addView(osdView, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
-
-        // 7. Brightness (Left) & Volume (Right) Frosted Vertical HUDs
-        brightHud = buildVerticalHud("☀", true);
-        volHud = buildVerticalHud("🔊", false);
-        root.addView(brightHud, makeHudLp(Gravity.START));
-        root.addView(volHud, makeHudLp(Gravity.END));
-
-        // 8. Floating Double-Tap Unlock Button
-        unlockBtn = new TextView(this);
-        unlockBtn.setText("🔒 Double-Tap to Unlock");
-        unlockBtn.setTextColor(Color.WHITE);
-        unlockBtn.setTextSize(12.5f);
-        unlockBtn.setTypeface(null, Typeface.BOLD);
-        unlockBtn.setPadding(dp(14), dp(10), dp(14), dp(10));
-        unlockBtn.setBackground(pillBg(0xDD121218, 24, 0x55FFFFFF));
-        unlockBtn.setVisibility(View.GONE);
-        unlockBtn.setOnClickListener(v -> handleUnlockTap());
-        FrameLayout.LayoutParams ulLp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.START | Gravity.CENTER_VERTICAL);
-        ulLp.leftMargin = dp(16);
-        root.addView(unlockBtn, ulLp);
-
-        setContentView(root);
-    }
-
-    private void addTopSpacing(LinearLayout parent, View child) {
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.leftMargin = dp(6);
-        parent.addView(child, lp);
     }
 
     private Button makeSegBtn(String label, View.OnClickListener click) {
@@ -573,21 +291,477 @@ public class NativePlayerActivity extends Activity implements MainActivity.Media
         b.setTextSize(11.5f);
         b.setTypeface(null, Typeface.BOLD);
         b.setPadding(dp(11), dp(4), dp(11), dp(4));
-        b.setMinimumWidth(0);
-        b.setMinWidth(0);
-        b.setMinimumHeight(0);
-        b.setMinHeight(0);
+        b.setMinimumWidth(0); b.setMinWidth(0);
+        b.setMinimumHeight(0); b.setMinHeight(0);
         b.setOnClickListener(click);
         return b;
     }
 
+    private void buildRootUI() {
+        root = new FrameLayout(this);
+        root.setBackgroundColor(Color.BLACK);
+
+        buildVideoPlayerUI();
+        buildAppleMusicUI();
+
+        osdView = new TextView(this);
+        osdView.setTextColor(Color.WHITE);
+        osdView.setTextSize(14f);
+        osdView.setTypeface(null, Typeface.BOLD);
+        osdView.setPadding(dp(18), dp(9), dp(18), dp(9));
+        osdView.setBackground(pillBg(0xCC121218, 24, 0x44FFFFFF));
+        osdView.setVisibility(View.GONE);
+        root.addView(osdView, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
+
+        setContentView(root);
+    }
+
+    private void buildVideoPlayerUI() {
+        videoRoot = new FrameLayout(this);
+        videoRoot.setBackgroundColor(Color.BLACK);
+
+        // 1. Hardware Overlay SurfaceView (DEFAULT for 0-copy 4K 60fps smooth playback)
+        surfaceView = new SurfaceView(this);
+        videoRoot.addView(surfaceView, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
+
+        // 2. TextureView (Swapped in ONLY when user selects a GPU ColorMatrix filter)
+        textureView = new TextureView(this);
+        textureView.setVisibility(View.GONE);
+        videoRoot.addView(textureView, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
+
+        videoRoot.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> updateVideoTransform());
+
+        // 3. Native SubtitleView
+        subtitleView = new SubtitleView(this);
+        subtitleView.setUserDefaultStyle();
+        subtitleView.setUserDefaultTextSize();
+        FrameLayout.LayoutParams subLp = new FrameLayout.LayoutParams(-1, -1);
+        subLp.bottomMargin = dp(24);
+        videoRoot.addView(subtitleView, subLp);
+
+        // 4. Buffering Spinner
+        loadingSpinner = new ProgressBar(this);
+        loadingSpinner.setVisibility(View.GONE);
+        videoRoot.addView(loadingSpinner, new FrameLayout.LayoutParams(dp(44), dp(44), Gravity.CENTER));
+
+        // 5. YouTube Glass Overlay
+        videoOverlay = new FrameLayout(this);
+        videoOverlay.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{0xBB000000, 0x10000000, 0x14000000, 0xCC000000}));
+
+        LinearLayout topBar = new LinearLayout(this);
+        topBar.setOrientation(LinearLayout.HORIZONTAL);
+        topBar.setGravity(Gravity.CENTER_VERTICAL);
+        topBar.setPadding(dp(12), dp(14), dp(12), dp(10));
+
+        topBar.addView(makePillBtn("←", v -> minimizeAndKeepPlaying()));
+
+        LinearLayout segWrap = new LinearLayout(this);
+        segWrap.setOrientation(LinearLayout.HORIZONTAL);
+        segWrap.setBackground(pillBg(0x88000000, 20, 0x33FFFFFF));
+        segWrap.setPadding(dp(2), dp(2), dp(2), dp(2));
+        LinearLayout.LayoutParams segLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        segLp.leftMargin = dp(8);
+        vSongBtn = makeSegBtn("Song", v -> switchAudioOnlyMode(true));
+        vVideoBtn = makeSegBtn("Video", v -> switchAudioOnlyMode(false));
+        segWrap.addView(vSongBtn); segWrap.addView(vVideoBtn);
+        topBar.addView(segWrap, segLp);
+
+        vTitleView = new TextView(this);
+        vTitleView.setTextColor(Color.WHITE);
+        vTitleView.setTextSize(14f);
+        vTitleView.setTypeface(null, Typeface.BOLD);
+        vTitleView.setSingleLine(true);
+        vTitleView.setEllipsize(TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        tLp.leftMargin = dp(10); tLp.rightMargin = dp(6);
+        topBar.addView(vTitleView, tLp);
+
+        addRowGap(topBar, makePillBtn("♫ Audio", v -> showAudioTrackDialog()));
+        addRowGap(topBar, makePillBtn("CC", v -> showSubtitleDialog()));
+        vDolbyBtn = makePillBtn("Dolby", v -> showDolbyAtmosDialog());
+        addRowGap(topBar, vDolbyBtn);
+        addRowGap(topBar, makePillBtn("✨", v -> showColorModeDialog()));
+        addRowGap(topBar, makePillBtn("⧉", v -> triggerPiP()));
+        addRowGap(topBar, makePillBtn("⚙", v -> showMoreMenuDialog()));
+        videoOverlay.addView(topBar, new FrameLayout.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP));
+
+        // Lock + Center Prev / Play / Next
+        TextView lockBtn = makePillBtn("🔒", v -> lockScreen());
+        FrameLayout.LayoutParams lockLp = new FrameLayout.LayoutParams(dp(42), dp(42), Gravity.START | Gravity.CENTER_VERTICAL);
+        lockLp.leftMargin = dp(14);
+        videoOverlay.addView(lockBtn, lockLp);
+
+        LinearLayout centerRow = new LinearLayout(this);
+        centerRow.setOrientation(LinearLayout.HORIZONTAL);
+        centerRow.setGravity(Gravity.CENTER);
+        Button prevBtn = makeCircleBtn("⏮", 46, v -> MainActivity.sendServiceCmd(this, "prev"));
+        vPlayPauseBtn = makeCircleBtn("⏸", 62, v -> MainActivity.sendServiceCmd(this, "toggle"));
+        Button nextBtn = makeCircleBtn("⏭", 46, v -> MainActivity.sendServiceCmd(this, "next"));
+        LinearLayout.LayoutParams midLp = new LinearLayout.LayoutParams(dp(62), dp(62));
+        midLp.leftMargin = dp(24); midLp.rightMargin = dp(24);
+        centerRow.addView(prevBtn, new LinearLayout.LayoutParams(dp(46), dp(46)));
+        centerRow.addView(vPlayPauseBtn, midLp);
+        centerRow.addView(nextBtn, new LinearLayout.LayoutParams(dp(46), dp(46)));
+        videoOverlay.addView(centerRow, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
+
+        // Bottom Controls
+        LinearLayout bottomWrap = new LinearLayout(this);
+        bottomWrap.setOrientation(LinearLayout.VERTICAL);
+        bottomWrap.setPadding(dp(14), dp(8), dp(14), dp(14));
+
+        LinearLayout metaRow = new LinearLayout(this);
+        metaRow.setOrientation(LinearLayout.HORIZONTAL);
+        metaRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        vTimeCur = new TextView(this); vTimeCur.setText("0:00"); vTimeCur.setTextColor(Color.WHITE); vTimeCur.setTextSize(12.5f); vTimeCur.setTypeface(null, Typeface.BOLD);
+        TextView slash = new TextView(this); slash.setText(" / "); slash.setTextColor(0xAAFFFFFF); slash.setTextSize(12f);
+        vTimeDur = new TextView(this); vTimeDur.setText("0:00"); vTimeDur.setTextColor(0xDDFFFFFF); vTimeDur.setTextSize(12.5f);
+
+        vCodecPill = new TextView(this);
+        vCodecPill.setText("MEDIA3"); vCodecPill.setTextColor(0xFFFBBF24); vCodecPill.setTextSize(10.5f); vCodecPill.setTypeface(null, Typeface.BOLD);
+        vCodecPill.setPadding(dp(7), dp(2), dp(7), dp(2));
+        vCodecPill.setBackground(pillBg(0x33F59E0B, 8, 0x55F59E0B));
+        vCodecPill.setOnClickListener(v -> showCodecInfoDialog());
+        LinearLayout.LayoutParams cpLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        cpLp.leftMargin = dp(10);
+
+        metaRow.addView(vTimeCur); metaRow.addView(slash); metaRow.addView(vTimeDur); metaRow.addView(vCodecPill, cpLp);
+        metaRow.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1f));
+
+        vDecoderBtn = makePillBtn("HW+", v -> toggleDecoderMode());
+        vSpeedBtn = makePillBtn("1x", v -> showSpeedDialog());
+        vFitBtn = makePillBtn("Fit", v -> cycleFitMode());
+        addRowGap(metaRow, vDecoderBtn);
+        addRowGap(metaRow, vSpeedBtn);
+        addRowGap(metaRow, vFitBtn);
+        addRowGap(metaRow, makePillBtn("↻", v -> toggleOrientation()));
+        bottomWrap.addView(metaRow);
+
+        vSeekBar = new SeekBar(this);
+        vSeekBar.setMax(1000);
+        vSeekBar.getProgressDrawable().setTint(0xFFFF0033);
+        vSeekBar.getThumb().setTint(0xFFFF0033);
+        vSeekBar.setPadding(dp(4), dp(8), dp(4), dp(4));
+        vSeekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar sb, int p, boolean fromUser) {
+                ExoPlayer ep = getPlayer();
+                if (fromUser && ep != null && ep.getDuration() > 0) {
+                    long t = (ep.getDuration() * p) / 1000L;
+                    vTimeCur.setText(fmtTime(t));
+                    showOsd(fmtTime(t));
+                }
+            }
+            @Override public void onStartTrackingTouch(SeekBar sb) { isSeekingVideo = true; handler.removeCallbacks(hideControlsRun); }
+            @Override
+            public void onStopTrackingTouch(SeekBar sb) {
+                ExoPlayer ep = getPlayer();
+                if (ep != null && ep.getDuration() > 0) ep.seekTo((ep.getDuration() * sb.getProgress()) / 1000L);
+                isSeekingVideo = false;
+                scheduleHideControls();
+            }
+        });
+        bottomWrap.addView(vSeekBar, new LinearLayout.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT));
+        videoOverlay.addView(bottomWrap, new FrameLayout.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM));
+        videoRoot.addView(videoOverlay, new FrameLayout.LayoutParams(-1, -1));
+
+        brightHud = buildVerticalHud("☀", true);
+        volHud = buildVerticalHud("🔊", false);
+        videoRoot.addView(brightHud, makeHudLp(Gravity.START));
+        videoRoot.addView(volHud, makeHudLp(Gravity.END));
+
+        unlockBtn = new TextView(this);
+        unlockBtn.setText("🔒 Double-Tap to Unlock");
+        unlockBtn.setTextColor(Color.WHITE); unlockBtn.setTextSize(12.5f); unlockBtn.setTypeface(null, Typeface.BOLD);
+        unlockBtn.setPadding(dp(14), dp(10), dp(14), dp(10));
+        unlockBtn.setBackground(pillBg(0xDD121218, 24, 0x55FFFFFF));
+        unlockBtn.setVisibility(View.GONE);
+        unlockBtn.setOnClickListener(v -> handleUnlockTap());
+        FrameLayout.LayoutParams ulLp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.START | Gravity.CENTER_VERTICAL);
+        ulLp.leftMargin = dp(16);
+        videoRoot.addView(unlockBtn, ulLp);
+
+        root.addView(videoRoot, new FrameLayout.LayoutParams(-1, -1));
+    }
+
+    // =========================================================================
+    // APPLE MUSIC PORTRAIT INTERFACE + SYNCED LYRICS VIEW
+    // =========================================================================
+    private void buildAppleMusicUI() {
+        amRoot = new LinearLayout(this);
+        amRoot.setOrientation(LinearLayout.VERTICAL);
+        amRoot.setPadding(dp(22), getStatusBarPx() + dp(10), dp(22), dp(22));
+        amRoot.setBackground(makeAppleGradient(0xFF1F3047));
+        amRoot.setVisibility(View.GONE);
+
+        // 1. Top Drag Handle + Optional Song|Video Toggle
+        FrameLayout topHandleRow = new FrameLayout(this);
+        TextView minBtn = makePillBtn("⌄", v -> minimizeAndKeepPlaying());
+        minBtn.setBackground(pillBg(0x33FFFFFF, 18, 0));
+        topHandleRow.addView(minBtn, new FrameLayout.LayoutParams(dp(36), dp(32), Gravity.START | Gravity.CENTER_VERTICAL));
+
+        View handlePill = new View(this);
+        handlePill.setBackground(pillBg(0x55FFFFFF, 4, 0));
+        topHandleRow.addView(handlePill, new FrameLayout.LayoutParams(dp(40), dp(5), Gravity.CENTER));
+
+        amModeToggleWrap = new LinearLayout(this);
+        amModeToggleWrap.setOrientation(LinearLayout.HORIZONTAL);
+        amModeToggleWrap.setBackground(pillBg(0x44000000, 18, 0x33FFFFFF));
+        amModeToggleWrap.setPadding(dp(2), dp(2), dp(2), dp(2));
+        amSongBtn = makeSegBtn("Song", v -> switchAudioOnlyMode(true));
+        amVideoBtn = makeSegBtn("Video", v -> switchAudioOnlyMode(false));
+        amModeToggleWrap.addView(amSongBtn); amModeToggleWrap.addView(amVideoBtn);
+        topHandleRow.addView(amModeToggleWrap, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.END | Gravity.CENTER_VERTICAL));
+        amRoot.addView(topHandleRow, new LinearLayout.LayoutParams(-1, dp(36)));
+
+        // 2. Center Switchable Area: [A] Album Art View OR [B] Synced Lyrics View
+        FrameLayout centerSwap = new FrameLayout(this);
+        LinearLayout.LayoutParams swapLp = new LinearLayout.LayoutParams(-1, 0, 1f);
+        swapLp.topMargin = dp(12); swapLp.bottomMargin = dp(10);
+
+        // [A] Album Art View
+        amArtSection = new LinearLayout(this);
+        amArtSection.setOrientation(LinearLayout.VERTICAL);
+        amArtSection.setGravity(Gravity.CENTER_HORIZONTAL);
+
+        FrameLayout artWrap = new FrameLayout(this);
+        amBigCover = new ImageView(this);
+        amBigCover.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        amBigCover.setBackground(pillBg(0xFF141824, 18, 0x22FFFFFF));
+        amBigCover.setClipToOutline(true);
+        amBigCover.setElevation(dp(16));
+        int artSize = Math.min(dp(310), getResources().getDisplayMetrics().widthPixels - dp(56));
+        artWrap.addView(amBigCover, new FrameLayout.LayoutParams(artSize, artSize, Gravity.CENTER));
+        amArtSection.addView(artWrap, new LinearLayout.LayoutParams(-1, 0, 1f));
+
+        LinearLayout titleRow = new LinearLayout(this);
+        titleRow.setOrientation(LinearLayout.HORIZONTAL);
+        titleRow.setGravity(Gravity.CENTER_VERTICAL);
+        titleRow.setPadding(0, dp(16), 0, dp(6));
+
+        LinearLayout textCol = new LinearLayout(this);
+        textCol.setOrientation(LinearLayout.VERTICAL);
+        amBigTitle = new TextView(this);
+        amBigTitle.setTextColor(Color.WHITE);
+        amBigTitle.setTextSize(20f);
+        amBigTitle.setTypeface(null, Typeface.BOLD);
+        amBigTitle.setSingleLine(true);
+        amBigTitle.setEllipsize(TextUtils.TruncateAt.MARQUEE);
+        amBigTitle.setSelected(true);
+
+        amBigArtist = new TextView(this);
+        amBigArtist.setTextColor(0xBBFFFFFF);
+        amBigArtist.setTextSize(15.5f);
+        amBigArtist.setSingleLine(true);
+        amBigArtist.setEllipsize(TextUtils.TruncateAt.END);
+        textCol.addView(amBigTitle); textCol.addView(amBigArtist);
+
+        TextView moreAm1 = makeIconTxt("•••", 16f, v -> showMoreMenuDialog());
+        moreAm1.setBackground(pillBg(0x28FFFFFF, 18, 0));
+        moreAm1.setPadding(dp(10), dp(6), dp(10), dp(6));
+
+        titleRow.addView(textCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        addRowGap(titleRow, moreAm1);
+        amArtSection.addView(titleRow, new LinearLayout.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT));
+        centerSwap.addView(amArtSection, new FrameLayout.LayoutParams(-1, -1));
+
+        // [B] Synced Lyrics View
+        amLyricsSection = new LinearLayout(this);
+        amLyricsSection.setOrientation(LinearLayout.VERTICAL);
+        amLyricsSection.setVisibility(View.GONE);
+
+        LinearLayout smallHeader = new LinearLayout(this);
+        smallHeader.setOrientation(LinearLayout.HORIZONTAL);
+        smallHeader.setGravity(Gravity.CENTER_VERTICAL);
+        smallHeader.setPadding(0, dp(4), 0, dp(14));
+
+        amSmallCover = new ImageView(this);
+        amSmallCover.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        amSmallCover.setBackground(pillBg(0xFF141824, 10, 0x22FFFFFF));
+        amSmallCover.setClipToOutline(true);
+        smallHeader.addView(amSmallCover, new LinearLayout.LayoutParams(dp(54), dp(54)));
+
+        LinearLayout smCol = new LinearLayout(this);
+        smCol.setOrientation(LinearLayout.VERTICAL);
+        amSmallTitle = new TextView(this); amSmallTitle.setTextColor(Color.WHITE); amSmallTitle.setTextSize(16f); amSmallTitle.setTypeface(null, Typeface.BOLD); amSmallTitle.setSingleLine(true); amSmallTitle.setEllipsize(TextUtils.TruncateAt.END);
+        amSmallArtist = new TextView(this); amSmallArtist.setTextColor(0xBBFFFFFF); amSmallArtist.setTextSize(13.5f); amSmallArtist.setSingleLine(true); amSmallArtist.setEllipsize(TextUtils.TruncateAt.END);
+        smCol.addView(amSmallTitle); smCol.addView(amSmallArtist);
+        LinearLayout.LayoutParams smLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        smLp.leftMargin = dp(12); smLp.rightMargin = dp(8);
+        smallHeader.addView(smCol, smLp);
+
+        TextView lrcPickBtn = makePillBtn("Search / .lrc", v -> showLyricsOptionsDialog());
+        lrcPickBtn.setBackground(pillBg(0x2AFFFFFF, 16, 0x33FFFFFF));
+        smallHeader.addView(lrcPickBtn);
+        amLyricsSection.addView(smallHeader, new LinearLayout.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        amLyricsScroll = new ScrollView(this);
+        amLyricsScroll.setVerticalScrollBarEnabled(false);
+        amLyricsScroll.setFadingEdgeLength(dp(36));
+        amLyricsScroll.setVerticalFadingEdgeEnabled(true);
+
+        amLyricsContainer = new LinearLayout(this);
+        amLyricsContainer.setOrientation(LinearLayout.VERTICAL);
+        amLyricsContainer.setPadding(dp(2), dp(24), dp(2), dp(140));
+
+        amLyricsStatus = new TextView(this);
+        amLyricsStatus.setText("Searching synced lyrics...");
+        amLyricsStatus.setTextColor(0xAAFFFFFF);
+        amLyricsStatus.setTextSize(18f);
+        amLyricsStatus.setTypeface(null, Typeface.BOLD);
+        amLyricsContainer.addView(amLyricsStatus);
+
+        amLyricsScroll.addView(amLyricsContainer, new FrameLayout.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT));
+        amLyricsSection.addView(amLyricsScroll, new LinearLayout.LayoutParams(-1, 0, 1f));
+        centerSwap.addView(amLyricsSection, new FrameLayout.LayoutParams(-1, -1));
+
+        amRoot.addView(centerSwap, swapLp);
+
+        // 3. Apple-Style Thick White Seekbar + Time + Center Lossless / Dolby Atmos Pill
+        amSeekBar = new SeekBar(this);
+        amSeekBar.setMax(1000);
+        amSeekBar.getProgressDrawable().setTint(Color.WHITE);
+        amSeekBar.getThumb().setTint(Color.WHITE);
+        amSeekBar.setPadding(0, dp(4), 0, dp(4));
+        amSeekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar sb, int p, boolean fromUser) {
+                ExoPlayer ep = getPlayer();
+                if (fromUser && ep != null && ep.getDuration() > 0) {
+                    long t = (ep.getDuration() * p) / 1000L;
+                    amTimeCur.setText(fmtTime(t));
+                    amTimeRem.setText("-" + fmtTime(Math.max(0, ep.getDuration() - t)));
+                }
+            }
+            @Override public void onStartTrackingTouch(SeekBar sb) { isSeekingAudio = true; }
+            @Override
+            public void onStopTrackingTouch(SeekBar sb) {
+                ExoPlayer ep = getPlayer();
+                if (ep != null && ep.getDuration() > 0) ep.seekTo((ep.getDuration() * sb.getProgress()) / 1000L);
+                isSeekingAudio = false;
+            }
+        });
+        amRoot.addView(amSeekBar, new LinearLayout.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        FrameLayout timeBadgeRow = new FrameLayout(this);
+        timeBadgeRow.setPadding(0, dp(2), 0, dp(10));
+        amTimeCur = new TextView(this); amTimeCur.setText("0:00"); amTimeCur.setTextColor(0xAAFFFFFF); amTimeCur.setTextSize(12f);
+        amTimeRem = new TextView(this); amTimeRem.setText("-0:00"); amTimeRem.setTextColor(0xAAFFFFFF); amTimeRem.setTextSize(12f);
+
+        amQualityBadge = new TextView(this);
+        amQualityBadge.setText("∿ Lossless");
+        amQualityBadge.setTextColor(0xEEFFFFFF);
+        amQualityBadge.setTextSize(11.5f);
+        amQualityBadge.setTypeface(null, Typeface.BOLD);
+        amQualityBadge.setPadding(dp(10), dp(3), dp(10), dp(3));
+        amQualityBadge.setBackground(pillBg(0x28FFFFFF, 8, 0x22FFFFFF));
+        amQualityBadge.setOnClickListener(v -> showDolbyAtmosDialog());
+
+        timeBadgeRow.addView(amTimeCur, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.START | Gravity.CENTER_VERTICAL));
+        timeBadgeRow.addView(amQualityBadge, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
+        timeBadgeRow.addView(amTimeRem, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.END | Gravity.CENTER_VERTICAL));
+        amRoot.addView(timeBadgeRow, new LinearLayout.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // 4. Big Crisp White Transport Controls (Prev / Play-Pause / Next)
+        LinearLayout transRow = new LinearLayout(this);
+        transRow.setOrientation(LinearLayout.HORIZONTAL);
+        transRow.setGravity(Gravity.CENTER);
+        transRow.setPadding(0, dp(6), 0, dp(14));
+
+        Button amPrev = makeAppleTransBtn("⏮", 28f, v -> MainActivity.sendServiceCmd(this, "prev"));
+        amPlayPauseBtn = makeAppleTransBtn("⏸", 40f, v -> MainActivity.sendServiceCmd(this, "toggle"));
+        Button amNext = makeAppleTransBtn("⏭", 28f, v -> MainActivity.sendServiceCmd(this, "next"));
+        LinearLayout.LayoutParams midTr = new LinearLayout.LayoutParams(dp(76), dp(62));
+        midTr.leftMargin = dp(24); midTr.rightMargin = dp(24);
+        transRow.addView(amPrev, new LinearLayout.LayoutParams(dp(60), dp(54)));
+        transRow.addView(amPlayPauseBtn, midTr);
+        transRow.addView(amNext, new LinearLayout.LayoutParams(dp(60), dp(54)));
+        amRoot.addView(transRow, new LinearLayout.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // 5. Volume Slider Row
+        LinearLayout volRow = new LinearLayout(this);
+        volRow.setOrientation(LinearLayout.HORIZONTAL);
+        volRow.setGravity(Gravity.CENTER_VERTICAL);
+        volRow.setPadding(0, dp(2), 0, dp(14));
+
+        TextView vLow = makeIconTxt("🔈", 14f, v -> applyVolumeLevel(0));
+        TextView vHigh = makeIconTxt("🔊", 15f, v -> applyVolumeLevel(100));
+        amVolBar = new SeekBar(this);
+        amVolBar.setMax(150);
+        amVolBar.setProgress(Math.min(150, volPct));
+        amVolBar.getProgressDrawable().setTint(0xDDFFFFFF);
+        amVolBar.getThumb().setTint(Color.WHITE);
+        amVolBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar sb, int p, boolean fromUser) { if (fromUser) applyVolumeLevel(p); }
+            @Override public void onStartTrackingTouch(SeekBar sb) {}
+            @Override public void onStopTrackingTouch(SeekBar sb) { if (volPct > 100) showOsd("Audio Boost: " + volPct + "%"); }
+        });
+        LinearLayout.LayoutParams vbLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        vbLp.leftMargin = dp(8); vbLp.rightMargin = dp(8);
+        volRow.addView(vLow); volRow.addView(amVolBar, vbLp); volRow.addView(vHigh);
+        amRoot.addView(volRow, new LinearLayout.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // 6. Bottom 3-Icon Apple Music Toolbar (Lyrics | Dolby Atmos | Queue)
+        LinearLayout botRow = new LinearLayout(this);
+        botRow.setOrientation(LinearLayout.HORIZONTAL);
+        botRow.setGravity(Gravity.CENTER);
+
+        amLyricsTabBtn = makeAppleFooterBtn("❝", v -> toggleLyricsView());
+        amDolbyTabBtn = makeAppleFooterBtn("◎", v -> showDolbyAtmosDialog());
+        TextView queueTabBtn = makeAppleFooterBtn("☰", v -> showQueueDialog());
+
+        botRow.addView(wrapWeight(amLyricsTabBtn));
+        botRow.addView(wrapWeight(amDolbyTabBtn));
+        botRow.addView(wrapWeight(queueTabBtn));
+        amRoot.addView(botRow, new LinearLayout.LayoutParams(-1, dp(48)));
+
+        root.addView(amRoot, new FrameLayout.LayoutParams(-1, -1));
+    }
+
+    private FrameLayout wrapWeight(View child) {
+        FrameLayout f = new FrameLayout(this);
+        f.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+        f.addView(child, new FrameLayout.LayoutParams(dp(44), dp(44), Gravity.CENTER));
+        return f;
+    }
+
+    private TextView makeAppleFooterBtn(String sym, View.OnClickListener click) {
+        TextView tv = new TextView(this);
+        tv.setText(sym);
+        tv.setTextColor(0xDDFFFFFF);
+        tv.setTextSize(20f);
+        tv.setGravity(Gravity.CENTER);
+        tv.setOnClickListener(click);
+        return tv;
+    }
+
+    private Button makeAppleTransBtn(String sym, float sp, View.OnClickListener click) {
+        Button b = new Button(this);
+        b.setText(sym); b.setTextColor(Color.WHITE); b.setTextSize(sp);
+        b.setGravity(Gravity.CENTER); b.setBackgroundColor(Color.TRANSPARENT); b.setPadding(0, 0, 0, 0);
+        b.setOnClickListener(click);
+        return b;
+    }
+
+    private TextView makeIconTxt(String txt, float sp, View.OnClickListener click) {
+        TextView tv = new TextView(this);
+        tv.setText(txt); tv.setTextColor(0xCCFFFFFF); tv.setTextSize(sp);
+        tv.setGravity(Gravity.CENTER); tv.setOnClickListener(click);
+        return tv;
+    }
+
+    private void addRowGap(LinearLayout parent, View child) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.leftMargin = dp(6);
+        parent.addView(child, lp);
+    }
+
     private Button makeCircleBtn(String icon, int sizeDp, View.OnClickListener click) {
         Button b = new Button(this);
-        b.setText(icon);
-        b.setTextColor(Color.WHITE);
+        b.setText(icon); b.setTextColor(Color.WHITE);
         b.setTextSize(sizeDp > 50 ? 22f : 16f);
-        b.setGravity(Gravity.CENTER);
-        b.setPadding(0, 0, 0, 0);
+        b.setGravity(Gravity.CENTER); b.setPadding(0, 0, 0, 0);
         b.setBackground(pillBg(0x77000000, sizeDp / 2, 0x33FFFFFF));
         b.setOnClickListener(click);
         return b;
@@ -595,365 +769,485 @@ public class NativePlayerActivity extends Activity implements MainActivity.Media
 
     private FrameLayout.LayoutParams makeHudLp(int grav) {
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(dp(50), dp(185), grav | Gravity.CENTER_VERTICAL);
-        lp.leftMargin = dp(18);
-        lp.rightMargin = dp(18);
+        lp.leftMargin = dp(18); lp.rightMargin = dp(18);
         return lp;
     }
 
     private LinearLayout buildVerticalHud(String icon, boolean isBright) {
         LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setGravity(Gravity.CENTER_HORIZONTAL);
+        box.setOrientation(LinearLayout.VERTICAL); box.setGravity(Gravity.CENTER_HORIZONTAL);
         box.setPadding(dp(6), dp(10), dp(6), dp(10));
         box.setBackground(pillBg(0xAA14141C, 26, 0x44FFFFFF));
         box.setVisibility(View.GONE);
-
-        TextView ic = new TextView(this);
-        ic.setText(icon);
-        ic.setTextSize(14f);
-        ic.setTextColor(isBright ? 0xFFFACC15 : Color.WHITE);
+        TextView ic = new TextView(this); ic.setText(icon); ic.setTextSize(14f); ic.setTextColor(isBright ? 0xFFFACC15 : Color.WHITE);
         box.addView(ic);
-
-        FrameLayout track = new FrameLayout(this);
-        track.setBackground(pillBg(0x33FFFFFF, 6, 0));
+        FrameLayout track = new FrameLayout(this); track.setBackground(pillBg(0x33FFFFFF, 6, 0));
         LinearLayout.LayoutParams trLp = new LinearLayout.LayoutParams(dp(8), 0, 1f);
-        trLp.topMargin = dp(8);
-        trLp.bottomMargin = dp(8);
-
-        View fill = new View(this);
-        fill.setBackground(pillBg(Color.WHITE, 6, 0));
-        track.addView(fill, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(50), Gravity.BOTTOM));
+        trLp.topMargin = dp(8); trLp.bottomMargin = dp(8);
+        View fill = new View(this); fill.setBackground(pillBg(Color.WHITE, 6, 0));
+        track.addView(fill, new FrameLayout.LayoutParams(-1, dp(50), Gravity.BOTTOM));
         box.addView(track, trLp);
-
-        TextView val = new TextView(this);
-        val.setText("100%");
-        val.setTextColor(Color.WHITE);
-        val.setTextSize(10f);
-        val.setTypeface(null, Typeface.BOLD);
+        TextView val = new TextView(this); val.setText("100%"); val.setTextColor(Color.WHITE); val.setTextSize(10f); val.setTypeface(null, Typeface.BOLD);
         box.addView(val);
-
         if (isBright) { brightFill = fill; brightValTxt = val; }
         else { volFill = fill; volValTxt = val; }
         return box;
     }
 
-    // =========================================================================
-    // INITIALIZE MEDIA3 EXOPLAYER + JELLYFIN FFMPEG AUDIO DECODER
-    // =========================================================================
-    private void initExoPlayer(long startPosMs) {
-        releaseExoPlayer();
-
-        DefaultRenderersFactory renderersFactory = new DefaultRenderersFactory(this)
-                .setExtensionRendererMode(preferFfmpeg
-                        ? DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER
-                        : DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
-                .setEnableDecoderFallback(true);
-
-        DefaultHttpDataSource.Factory httpFactory = new DefaultHttpDataSource.Factory()
-                .setAllowCrossProtocolRedirects(true)
-                .setUserAgent("Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0 Mobile Safari/537.36");
-        DefaultDataSource.Factory dataSourceFactory = new DefaultDataSource.Factory(this, httpFactory);
-
-        AudioAttributes attrs = new AudioAttributes.Builder()
-                .setUsage(C.USAGE_MEDIA)
-                .setContentType(C.CONTENT_TYPE_MOVIE)
-                .build();
-
-        player = new ExoPlayer.Builder(this, renderersFactory)
-                .setMediaSourceFactory(new DefaultMediaSourceFactory(dataSourceFactory))
-                .setAudioAttributes(attrs, true)
-                .setHandleAudioBecomingNoisy(true)
-                .build();
-
-        player.setVideoTextureView(videoView);
-        player.setPlaybackParameters(new PlaybackParameters(playbackSpeed));
-
-        player.addListener(new Player.Listener() {
-            @Override
-            public void onPlaybackStateChanged(int state) {
-                loadingSpinner.setVisibility(state == Player.STATE_BUFFERING ? View.VISIBLE : View.GONE);
-                if (state == Player.STATE_READY) {
-                    updateCodecBadge();
-                    bindLoudnessEnhancer(player.getAudioSessionId());
-                    syncServiceState();
-                    updatePipParamsSafe();
-                } else if (state == Player.STATE_ENDED) {
-                    if (sleepAtEnd) {
-                        sleepAtEnd = false;
-                        player.pause();
-                        showOsd("Sleep Timer: Paused");
-                    } else if (player.getRepeatMode() != Player.REPEAT_MODE_ONE) {
-                        finishWithResult("next");
-                    }
-                }
-            }
-
-            @Override
-            public void onIsPlayingChanged(boolean isPlaying) {
-                playPauseBtn.setText(isPlaying ? "⏸" : "▶");
-                updateKeepScreenOn();
-                syncServiceState();
-                updatePipParamsSafe();
-                if (isPlaying) scheduleHideControls();
-                else handler.removeCallbacks(hideControlsRun);
-            }
-
-            @Override
-            public void onAudioSessionIdChanged(int audioSessionId) {
-                bindLoudnessEnhancer(audioSessionId);
-            }
-
-            @Override
-            public void onVideoSizeChanged(VideoSize size) {
-                if (size.width > 0 && size.height > 0) {
-                    videoW = size.width;
-                    videoH = size.height;
-                    pixelRatio = size.pixelWidthHeightRatio > 0 ? size.pixelWidthHeightRatio : 1f;
-                    updateVideoTransform();
-                    updateCodecBadge();
-                    updatePipParamsSafe();
-                }
-            }
-
-            @Override
-            public void onCues(CueGroup cueGroup) {
-                subtitleView.setCues(cueGroup.cues);
-            }
-
-            @Override
-            public void onTracksChanged(Tracks tracks) {
-                updateCodecBadge();
-            }
-
-            @Override
-            public void onPlayerError(PlaybackException error) {
-                loadingSpinner.setVisibility(View.GONE);
-                if (!preferFfmpeg) {
-                    // Auto-retry with FFmpeg Prefer mode if hardware codec fails!
-                    preferFfmpeg = true;
-                    decoderBtn.setText("FFmpeg");
-                    showOsd("Retrying with FFmpeg Decoder...");
-                    long pos = player != null ? Math.max(0, player.getCurrentPosition()) : startPosMs;
-                    handler.postDelayed(() -> initExoPlayer(pos), 150);
-                } else {
-                    Toast.makeText(NativePlayerActivity.this,
-                            "Playback error: " + error.getErrorCodeName(), Toast.LENGTH_LONG).show();
-                }
-            }
-        });
-
-        MediaItem.Builder mb = new MediaItem.Builder().setUri(Uri.parse(mediaUrl));
-        String low = mediaUrl.toLowerCase(Locale.ROOT).split("\\?")[0];
-        if (low.endsWith(".m3u8")) mb.setMimeType(MimeTypes.APPLICATION_M3U8);
-        else if (low.endsWith(".mpd")) mb.setMimeType(MimeTypes.APPLICATION_MPD);
-
-        if (externalSubUri != null) {
-            MediaItem.SubtitleConfiguration subCfg = new MediaItem.SubtitleConfiguration.Builder(externalSubUri)
-                    .setMimeType(externalSubMime)
-                    .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
-                    .build();
-            mb.setSubtitleConfigurations(Collections.singletonList(subCfg));
-        }
-
-        player.setMediaItem(mb.build(), startPosMs > 3000 ? startPosMs : C.TIME_UNSET);
-        player.prepare();
-        player.play();
+    private GradientDrawable makeAppleGradient(int baseColor) {
+        int r = Color.red(baseColor), g = Color.green(baseColor), b = Color.blue(baseColor);
+        int top = Color.rgb(Math.max(16, Math.min(95, (int) (r * 0.55f))),
+                Math.max(20, Math.min(95, (int) (g * 0.55f))),
+                Math.max(28, Math.min(115, (int) (b * 0.62f))));
+        int mid = Color.rgb(Math.max(10, Math.min(62, (int) (r * 0.36f))),
+                Math.max(12, Math.min(64, (int) (g * 0.36f))),
+                Math.max(18, Math.min(82, (int) (b * 0.42f))));
+        int bot = Color.rgb(Math.max(6, (int) (r * 0.18f)),
+                Math.max(8, (int) (g * 0.18f)),
+                Math.max(12, (int) (b * 0.22f)));
+        return new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{top, mid, bot});
     }
 
-    private void releaseExoPlayer() {
-        releaseLoudnessEnhancer();
-        if (player != null) {
-            try { player.clearVideoTextureView(videoView); } catch (Exception ignored) {}
-            try { player.release(); } catch (Exception ignored) {}
-            player = null;
-        }
-    }
-
-    private void bindLoudnessEnhancer(int sessionId) {
-        if (sessionId == C.AUDIO_SESSION_ID_UNSET || sessionId <= 0) return;
-        releaseLoudnessEnhancer();
+    private void updateAppleBackgroundFromArt(Bitmap bmp) {
+        if (bmp == null || bmp == lastBgBmp) return;
+        lastBgBmp = bmp;
         try {
-            loudnessEnhancer = new LoudnessEnhancer(sessionId);
-            applyAudioBoost();
-        } catch (Exception ignored) {
-            loudnessEnhancer = null;
-        }
-    }
-
-    private void releaseLoudnessEnhancer() {
-        if (loudnessEnhancer != null) {
-            try { loudnessEnhancer.release(); } catch (Exception ignored) {}
-            loudnessEnhancer = null;
-        }
-    }
-
-    private void applyAudioBoost() {
-        if (loudnessEnhancer == null) return;
-        try {
-            if (volPct > 100) {
-                int gainMb = Math.round(((volPct - 100) / 100f) * 1500f);
-                loudnessEnhancer.setTargetGain(gainMb);
-                loudnessEnhancer.setEnabled(true);
-            } else {
-                loudnessEnhancer.setTargetGain(0);
-                loudnessEnhancer.setEnabled(false);
+            Bitmap small = Bitmap.createScaledBitmap(bmp, 8, 8, true);
+            long r = 0, g = 0, b = 0; int cnt = 0;
+            for (int x = 0; x < 8; x++) {
+                for (int y = 0; y < 8; y++) {
+                    int px = small.getPixel(x, y);
+                    r += Color.red(px); g += Color.green(px); b += Color.blue(px); cnt++;
+                }
             }
+            small.recycle();
+            if (cnt > 0) amRoot.setBackground(makeAppleGradient(Color.rgb((int) (r / cnt), (int) (g / cnt), (int) (b / cnt))));
         } catch (Exception ignored) {}
     }
 
-    private void toggleDecoderMode() {
-        long pos = player != null ? Math.max(0, player.getCurrentPosition()) : 0;
-        preferFfmpeg = !preferFfmpeg;
-        decoderBtn.setText(preferFfmpeg ? "FFmpeg" : "HW+");
-        showOsd(preferFfmpeg ? "Decoder: FFmpeg Prefer" : "Decoder: HW+ Auto FFmpeg");
-        initExoPlayer(pos);
+    // =========================================================================
+    // ZERO-COPY SURFACEVIEW <-> GPU COLORMARK TEXTUREVIEW SWITCHING
+    // =========================================================================
+    private void attachVideoOutputSurface() {
+        ExoPlayer ep = getPlayer();
+        if (ep == null) return;
+        try {
+            if (MainActivity.sharedAudioOnly) {
+                ep.clearVideoSurfaceView(surfaceView);
+                ep.clearVideoTextureView(textureView);
+                return;
+            }
+            if (colorModeIdx == 0) {
+                ep.clearVideoTextureView(textureView);
+                textureView.setVisibility(View.GONE);
+                surfaceView.setVisibility(View.VISIBLE);
+                ep.setVideoSurfaceView(surfaceView);
+            } else {
+                ep.clearVideoSurfaceView(surfaceView);
+                surfaceView.setVisibility(View.GONE);
+                textureView.setVisibility(View.VISIBLE);
+                ep.setVideoTextureView(textureView);
+                applyTextureColorFilter(colorModeIdx);
+            }
+            updateVideoTransform();
+        } catch (Exception ignored) {}
     }
 
-    private void updateCodecBadge() {
-        if (player == null) return;
-        Format vf = player.getVideoFormat();
-        Format af = player.getAudioFormat();
-        StringBuilder sb = new StringBuilder();
-        if (vf != null && vf.height > 0) {
-            sb.append(vf.height >= 2160 ? "4K" : vf.height + "p");
-        }
-        if (af != null && af.sampleMimeType != null) {
-            String a = af.sampleMimeType.replace("audio/", "").toUpperCase(Locale.ROOT);
-            if (a.equals("EAC3") || a.equals("EAC3-JOC")) a = "DOLBY E-AC3";
-            else if (a.equals("AC3")) a = "DOLBY AC3";
-            else if (a.equals("VND.DTS") || a.contains("DTS")) a = "DTS";
-            else if (a.equals("MP4A-LATM") || a.equals("AAC")) a = "AAC";
-            if (sb.length() > 0) sb.append(" • ");
-            sb.append(a);
-            if (af.channelCount >= 6) sb.append(" 5.1");
-        }
-        String label = sb.length() > 0 ? sb.toString() : "MEDIA3 + FFMPEG";
-        codecPill.setText(label);
-        audioCodecBadge.setText(label + " • MEDIA3");
+    private void detachVideoOutputSurface() {
+        ExoPlayer ep = getPlayer();
+        if (ep == null) return;
+        try { ep.clearVideoSurfaceView(surfaceView); } catch (Exception ignored) {}
+        try { ep.clearVideoTextureView(textureView); } catch (Exception ignored) {}
     }
 
-    // =========================================================================
-    // VIDEO ASPECT FIT, PINCH ZOOM & GPU HARDWARE COLOR MODES
-    // =========================================================================
     private void updateVideoTransform() {
-        int vw = videoView.getWidth();
-        int vh = videoView.getHeight();
-        if (vw <= 0 || vh <= 0 || videoW <= 0 || videoH <= 0) return;
+        int vw = videoRoot.getWidth();
+        int vh = videoRoot.getHeight();
+        int vidW = MainActivity.sharedVideoW;
+        int vidH = MainActivity.sharedVideoH;
+        if (vw <= 0 || vh <= 0 || vidW <= 0 || vidH <= 0) return;
 
-        float vidAspect = (videoW * pixelRatio) / (float) videoH;
+        float vidAspect = (vidW * MainActivity.sharedPixelRatio) / (float) vidH;
         if (fitMode == 3) vidAspect = 16f / 9f;
         else if (fitMode == 4) vidAspect = 4f / 3f;
-
         float viewAspect = vw / (float) vh;
-        float sx = 1f, sy = 1f;
 
-        if (fitMode == 2) {
-            // Stretch to fill
-            sx = 1f; sy = 1f;
-        } else if (fitMode == 1) {
-            // Fill / Crop
-            if (vidAspect > viewAspect) sx = vidAspect / viewAspect;
-            else sy = viewAspect / vidAspect;
+        if (colorModeIdx == 0) {
+            int targetW = vw, targetH = vh;
+            if (fitMode == 1) {
+                if (vidAspect > viewAspect) targetW = Math.round(vh * vidAspect);
+                else targetH = Math.round(vw / vidAspect);
+            } else if (fitMode != 2) {
+                if (vidAspect > viewAspect) targetH = Math.round(vw / vidAspect);
+                else targetW = Math.round(vh * vidAspect);
+            }
+            FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) surfaceView.getLayoutParams();
+            if (lp.width != targetW || lp.height != targetH) {
+                lp.width = targetW; lp.height = targetH; lp.gravity = Gravity.CENTER;
+                surfaceView.setLayoutParams(lp);
+            }
+            surfaceView.setScaleX(zoomScale);
+            surfaceView.setScaleY(zoomScale);
         } else {
-            // Fit to Screen (or forced 16:9 / 4:3 fit)
-            if (vidAspect > viewAspect) sy = viewAspect / vidAspect;
-            else sx = vidAspect / viewAspect;
+            float sx = 1f, sy = 1f;
+            if (fitMode == 1) {
+                if (vidAspect > viewAspect) sx = vidAspect / viewAspect;
+                else sy = viewAspect / vidAspect;
+            } else if (fitMode != 2) {
+                if (vidAspect > viewAspect) sy = viewAspect / vidAspect;
+                else sx = vidAspect / viewAspect;
+            }
+            Matrix m = new Matrix();
+            m.setScale(sx * zoomScale, sy * zoomScale, vw / 2f, vh / 2f);
+            textureView.setTransform(m);
         }
-
-        sx *= zoomScale;
-        sy *= zoomScale;
-
-        Matrix m = new Matrix();
-        m.setScale(sx, sy, vw / 2f, vh / 2f);
-        videoView.setTransform(m);
     }
 
-    private void cycleFitMode() {
-        fitMode = (fitMode + 1) % FIT_NAMES.length;
-        zoomScale = 1f;
-        fitBtn.setText(fitMode == 0 ? "Fit" : FIT_NAMES[fitMode].split(" ")[0]);
-        updateVideoTransform();
-        showOsd(FIT_NAMES[fitMode]);
-    }
-
-    private void applyColorMode(int idx) {
-        colorModeIdx = idx;
-        if (idx == 0) {
-            videoView.setLayerType(View.LAYER_TYPE_HARDWARE, null);
-            return;
-        }
+    private void applyTextureColorFilter(int idx) {
+        if (idx == 0) { textureView.setLayerType(View.LAYER_TYPE_HARDWARE, null); return; }
         ColorMatrix cm = new ColorMatrix();
         switch (idx) {
-            case 1: // Apple Vivid P3 (protects skin reds, boosts greens/blues + micro contrast)
-                cm.set(new float[]{
-                        1.06f, -0.02f, -0.02f, 0, 2,
-                        -0.03f, 1.15f, -0.03f, 0, 2,
-                        -0.03f, -0.02f, 1.18f, 0, 3,
-                        0, 0, 0, 1, 0});
-                break;
-            case 2: // Apple TV HDR
-                cm.set(new float[]{
-                        1.10f, -0.02f, -0.02f, 0, -4,
-                        -0.02f, 1.15f, -0.02f, 0, -4,
-                        -0.02f, -0.02f, 1.16f, 0, -2,
-                        0, 0, 0, 1, 0});
-                break;
-            case 3: // Dolby Cinema
-                cm.set(new float[]{
-                        1.06f, 0, 0, 0, -6,
-                        0, 1.09f, 0, 0, -6,
-                        0, 0, 1.08f, 0, -5,
-                        0, 0, 0, 1, 0});
-                break;
-            case 4: // Warm Natural
-                cm.set(new float[]{
-                        1.08f, 0, 0, 0, 4,
-                        0, 1.02f, 0, 0, 1,
-                        0, 0, 0.90f, 0, 0,
-                        0, 0, 0, 1, 0});
-                break;
-            case 5: // Cool Crisp
-                cm.set(new float[]{
-                        0.95f, 0, 0, 0, 0,
-                        0, 1.03f, 0, 0, 1,
-                        0, 0, 1.12f, 0, 4,
-                        0, 0, 0, 1, 0});
-                break;
-            case 6: // Night Eye Care
-                cm.set(new float[]{
-                        0.94f, 0, 0, 0, 0,
-                        0, 0.86f, 0, 0, 0,
-                        0, 0, 0.70f, 0, 0,
-                        0, 0, 0, 1, 0});
-                break;
-            case 7: // High Contrast
-                cm.set(new float[]{
-                        1.26f, 0, 0, 0, -22,
-                        0, 1.26f, 0, 0, -22,
-                        0, 0, 1.26f, 0, -22,
-                        0, 0, 0, 1, 0});
-                break;
-            case 8: // Noir B&W
-                cm.setSaturation(0f);
-                break;
+            case 1: cm.set(new float[]{1.06f,-0.02f,-0.02f,0,2, -0.03f,1.15f,-0.03f,0,2, -0.03f,-0.02f,1.18f,0,3, 0,0,0,1,0}); break;
+            case 2: cm.set(new float[]{1.10f,-0.02f,-0.02f,0,-4, -0.02f,1.15f,-0.02f,0,-4, -0.02f,-0.02f,1.16f,0,-2, 0,0,0,1,0}); break;
+            case 3: cm.set(new float[]{1.06f,0,0,0,-6, 0,1.09f,0,0,-6, 0,0,1.08f,0,-5, 0,0,0,1,0}); break;
+            case 4: cm.set(new float[]{1.08f,0,0,0,4, 0,1.02f,0,0,1, 0,0,0.90f,0,0, 0,0,0,1,0}); break;
+            case 5: cm.set(new float[]{0.95f,0,0,0,0, 0,1.03f,0,0,1, 0,0,1.12f,0,4, 0,0,0,1,0}); break;
+            case 6: cm.set(new float[]{0.94f,0,0,0,0, 0,0.86f,0,0,0, 0,0,0.70f,0,0, 0,0,0,1,0}); break;
+            case 7: cm.set(new float[]{1.26f,0,0,0,-22, 0,1.26f,0,0,-22, 0,0,1.26f,0,-22, 0,0,0,1,0}); break;
+            case 8: cm.setSaturation(0f); break;
         }
         Paint p = new Paint();
         p.setColorFilter(new ColorMatrixColorFilter(cm));
-        videoView.setLayerType(View.LAYER_TYPE_HARDWARE, p);
+        textureView.setLayerType(View.LAYER_TYPE_HARDWARE, p);
     }
 
     // =========================================================================
-    // DIALOGS: DUAL AUDIO TRACKS, EMBEDDED/EXTERNAL SUBTITLES, QUALITY, COLOR, SPEED
+    // APPLE MUSIC SYNCED LYRICS ENGINE (LRCLIB AUTO-FETCH + LOCAL .LRC PARSER)
     // =========================================================================
+    private void toggleLyricsView() {
+        lyricsVisible = !lyricsVisible;
+        amArtSection.setVisibility(lyricsVisible ? View.GONE : View.VISIBLE);
+        amLyricsSection.setVisibility(lyricsVisible ? View.VISIBLE : View.GONE);
+        amLyricsTabBtn.setBackground(lyricsVisible ? pillBg(0xFFFFFFFF, 22, 0) : null);
+        amLyricsTabBtn.setTextColor(lyricsVisible ? Color.BLACK : 0xDDFFFFFF);
+        if (lyricsVisible && !MainActivity.sharedId.equals(lastLyricsTrackId)) {
+            fetchSyncedLyricsAuto(MainActivity.sharedTitle, MainActivity.sharedArtist);
+        }
+    }
+
+    private String cleanTrackTitleForSearch(String raw) {
+        if (raw == null) return "";
+        String s = raw.replaceAll("\\.[a-zA-Z0-9]{2,4}$", "");
+        s = s.replaceAll("(?i)(mix\\s*-|8k|4k|uhd|remastered|full\\s*video\\s*song|official\\s*video|lyrical|hd|1080p|2160p|dolby\\s*atmos|lossless|hi-?res|\\[.*?\\]|\\(.*?\\))", " ");
+        s = s.replaceAll("[|•_\\-]+", " ").replaceAll("\\s+", " ").trim();
+        return s.length() > 60 ? s.substring(0, 60).trim() : s;
+    }
+
+    private void fetchSyncedLyricsAuto(String rawTitle, String artist) {
+        lastLyricsTrackId = MainActivity.sharedId;
+        lyricLines.clear();
+        lyricViews.clear();
+        activeLyricIdx = -1;
+        amLyricsContainer.removeAllViews();
+        amLyricsStatus.setText("Searching synced lyrics...");
+        amLyricsContainer.addView(amLyricsStatus);
+
+        final String query = cleanTrackTitleForSearch(rawTitle);
+        if (query.isEmpty()) {
+            amLyricsStatus.setText("Tap 'Search / .lrc' above to search or load lyrics.");
+            return;
+        }
+        new Thread(() -> {
+            String lrcText = null, plainText = null;
+            try {
+                String urlStr = "https://lrclib.net/api/search?q=" + URLEncoder.encode(query, "UTF-8");
+                HttpURLConnection c = (HttpURLConnection) new URL(urlStr).openConnection();
+                c.setRequestProperty("User-Agent", "TubeMXPro/15.0");
+                c.setConnectTimeout(6000); c.setReadTimeout(6000);
+                if (c.getResponseCode() == 200) {
+                    BufferedReader br = new BufferedReader(new InputStreamReader(c.getInputStream(), "UTF-8"));
+                    StringBuilder sb = new StringBuilder(); String ln;
+                    while ((ln = br.readLine()) != null) sb.append(ln);
+                    br.close();
+                    JSONArray arr = new JSONArray(sb.toString());
+                    for (int i = 0; i < arr.length(); i++) {
+                        JSONObject o = arr.getJSONObject(i);
+                        String sync = o.optString("syncedLyrics", "");
+                        if (!sync.isEmpty() && !"null".equals(sync)) { lrcText = sync; break; }
+                        if (plainText == null) {
+                            String pl = o.optString("plainLyrics", "");
+                            if (!pl.isEmpty() && !"null".equals(pl)) plainText = pl;
+                        }
+                    }
+                }
+                c.disconnect();
+            } catch (Exception ignored) {}
+
+            final String finalLrc = lrcText, finalPlain = plainText;
+            runOnUiThread(() -> {
+                if (finalLrc != null) parseAndRenderLrc(finalLrc);
+                else if (finalPlain != null) renderPlainLyrics(finalPlain);
+                else {
+                    amLyricsContainer.removeAllViews();
+                    amLyricsStatus.setText("Synced lyrics not found for:\n\"" + query + "\"\n\nTap 'Search / .lrc' above to try a shorter song name or load a local .lrc file.");
+                    amLyricsContainer.addView(amLyricsStatus);
+                }
+            });
+        }).start();
+    }
+
+    private void parseAndRenderLrc(String lrc) {
+        lyricLines.clear(); lyricViews.clear(); activeLyricIdx = -1;
+        amLyricsContainer.removeAllViews();
+        Pattern p = Pattern.compile("\\[(\\d{1,2}):(\\d{2})(?:\\.(\\d{1,3}))?\\]");
+        for (String rawLine : lrc.split("\\r?\\n")) {
+            Matcher m = p.matcher(rawLine);
+            List<Long> times = new ArrayList<>();
+            int lastEnd = 0;
+            while (m.find()) {
+                long min = Long.parseLong(m.group(1));
+                long sec = Long.parseLong(m.group(2));
+                String msStr = m.group(3);
+                long ms = 0;
+                if (msStr != null) {
+                    if (msStr.length() == 1) ms = Long.parseLong(msStr) * 100;
+                    else if (msStr.length() == 2) ms = Long.parseLong(msStr) * 10;
+                    else ms = Long.parseLong(msStr);
+                }
+                times.add((min * 60 + sec) * 1000L + ms);
+                lastEnd = m.end();
+            }
+            String txt = rawLine.substring(lastEnd).trim();
+            if (!times.isEmpty() && !txt.isEmpty()) {
+                for (Long t : times) lyricLines.add(new LyricLine(t, txt));
+            }
+        }
+        Collections.sort(lyricLines, (a, b) -> Long.compare(a.timeMs, b.timeMs));
+        if (lyricLines.isEmpty()) { renderPlainLyrics(lrc); return; }
+
+        for (int i = 0; i < lyricLines.size(); i++) {
+            final LyricLine ll = lyricLines.get(i);
+            TextView tv = new TextView(this);
+            tv.setText(ll.text);
+            tv.setTextColor(0x55FFFFFF);
+            tv.setTextSize(20f);
+            tv.setTypeface(null, Typeface.BOLD);
+            tv.setLineSpacing(dp(4), 1.05f);
+            tv.setPadding(0, dp(11), 0, dp(11));
+            tv.setOnClickListener(v -> {
+                ExoPlayer ep = getPlayer();
+                if (ep != null) { ep.seekTo(ll.timeMs); ep.play(); }
+            });
+            lyricViews.add(tv);
+            amLyricsContainer.addView(tv);
+        }
+    }
+
+    private void renderPlainLyrics(String plain) {
+        lyricLines.clear(); lyricViews.clear();
+        amLyricsContainer.removeAllViews();
+        TextView tv = new TextView(this);
+        tv.setText(plain); tv.setTextColor(0xDDFFFFFF); tv.setTextSize(19f);
+        tv.setTypeface(null, Typeface.BOLD); tv.setLineSpacing(dp(8), 1.1f);
+        amLyricsContainer.addView(tv);
+    }
+
+    private void highlightActiveLyric(long posMs) {
+        if (!lyricsVisible || lyricLines.isEmpty()) return;
+        int idx = -1;
+        for (int i = 0; i < lyricLines.size(); i++) {
+            if (lyricLines.get(i).timeMs <= posMs + 250) idx = i;
+            else break;
+        }
+        if (idx == activeLyricIdx) return;
+        if (activeLyricIdx >= 0 && activeLyricIdx < lyricViews.size()) {
+            TextView old = lyricViews.get(activeLyricIdx);
+            old.setTextColor(0x55FFFFFF); old.setTextSize(20f);
+        }
+        activeLyricIdx = idx;
+        if (idx >= 0 && idx < lyricViews.size()) {
+            TextView cur = lyricViews.get(idx);
+            cur.setTextColor(Color.WHITE); cur.setTextSize(24f);
+            int targetY = Math.max(0, cur.getTop() - (amLyricsScroll.getHeight() / 3));
+            amLyricsScroll.smoothScrollTo(0, targetY);
+        }
+    }
+
+    private void showLyricsOptionsDialog() {
+        String[] opts = {"Search Online Synced Lyrics (Custom Name)", "Load Local .lrc / .srt Lyrics File"};
+        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("Apple Music Synced Lyrics")
+                .setItems(opts, (d, which) -> {
+                    if (which == 0) {
+                        EditText ed = new EditText(this);
+                        ed.setText(cleanTrackTitleForSearch(MainActivity.sharedTitle));
+                        ed.setTextColor(Color.WHITE);
+                        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                                .setTitle("Enter Song Name")
+                                .setView(ed)
+                                .setPositiveButton("Search", (d2, w2) -> {
+                                    lastLyricsTrackId = "";
+                                    fetchSyncedLyricsAuto(ed.getText().toString().trim(), "");
+                                })
+                                .setNegativeButton("Cancel", null).show();
+                    } else {
+                        Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                        pick.addCategory(Intent.CATEGORY_OPENABLE);
+                        pick.setType("*/*");
+                        startActivityForResult(pick, REQ_LRC_FILE);
+                    }
+                }).show();
+    }
+
+    // =========================================================================
+    // REFRESH UI, DOLBY ATMOS DIALOG, QUEUE DIALOG & CODEC DIALOGS
+    // =========================================================================
+    private void refreshAllUI() {
+        ExoPlayer ep = getPlayer();
+        boolean audioOnly = MainActivity.sharedAudioOnly;
+        boolean playing = ep != null && ep.isPlaying();
+        boolean hasVideoTrack = ep != null && ep.getVideoFormat() != null;
+
+        videoRoot.setVisibility(audioOnly ? View.GONE : View.VISIBLE);
+        amRoot.setVisibility(audioOnly ? View.VISIBLE : View.GONE);
+        applySystemBars();
+
+        vTitleView.setText(MainActivity.sharedTitle);
+        vPlayPauseBtn.setText(playing ? "⏸" : "▶");
+        vDecoderBtn.setText(MainActivity.sharedPreferFfmpeg ? "FFmpeg" : "HW+");
+        vSpeedBtn.setText(MainActivity.sharedSpeed == 1f ? "1x" : MainActivity.sharedSpeed + "x");
+        vDolbyBtn.setText(MainActivity.sharedFxMode == MainActivity.FX_DOLBY_ATMOS ? "Atmos ✓"
+                : (MainActivity.sharedFxMode == MainActivity.FX_DOLBY_CINEMA ? "Dolby ✓" : "Dolby"));
+        vDolbyBtn.setTextColor(MainActivity.sharedFxMode != MainActivity.FX_OFF ? 0xFFFBBF24 : Color.WHITE);
+
+        vSongBtn.setBackground(audioOnly ? pillBg(Color.WHITE, 18, 0) : null);
+        vSongBtn.setTextColor(audioOnly ? Color.BLACK : 0xCCFFFFFF);
+        vVideoBtn.setBackground(!audioOnly ? pillBg(Color.WHITE, 18, 0) : null);
+        vVideoBtn.setTextColor(!audioOnly ? Color.BLACK : 0xCCFFFFFF);
+
+        amBigTitle.setText(MainActivity.sharedTitle);
+        amSmallTitle.setText(MainActivity.sharedTitle);
+        amBigArtist.setText(MainActivity.sharedArtist);
+        amSmallArtist.setText(MainActivity.sharedArtist);
+        amPlayPauseBtn.setText(playing ? "⏸" : "▶");
+        amSongBtn.setBackground(pillBg(Color.WHITE, 18, 0)); amSongBtn.setTextColor(Color.BLACK);
+        amVideoBtn.setBackground(null); amVideoBtn.setTextColor(0xCCFFFFFF);
+        amModeToggleWrap.setVisibility(hasVideoTrack ? View.VISIBLE : View.GONE);
+
+        amDolbyTabBtn.setBackground(MainActivity.sharedFxMode != MainActivity.FX_OFF ? pillBg(0x44F59E0B, 22, 0x88F59E0B) : null);
+        amDolbyTabBtn.setTextColor(MainActivity.sharedFxMode != MainActivity.FX_OFF ? 0xFFFBBF24 : 0xDDFFFFFF);
+
+        Bitmap art = MainActivity.sharedArtwork;
+        if (art != null) {
+            amBigCover.setImageBitmap(art);
+            amSmallCover.setImageBitmap(art);
+            updateAppleBackgroundFromArt(art);
+        } else {
+            amBigCover.setImageResource(android.R.drawable.ic_media_play);
+            amSmallCover.setImageResource(android.R.drawable.ic_media_play);
+        }
+
+        String audioBadge = "∿ Lossless";
+        String vidCodec = "MEDIA3";
+        if (ep != null) {
+            Format vf = ep.getVideoFormat();
+            Format af = ep.getAudioFormat();
+            StringBuilder sb = new StringBuilder();
+            if (vf != null && vf.height > 0) sb.append(vf.height >= 2160 ? "4K" : vf.height + "p");
+            if (af != null && af.sampleMimeType != null) {
+                String a = af.sampleMimeType.replace("audio/", "").toUpperCase(Locale.ROOT);
+                if (a.equals("EAC3-JOC")) { a = "DOLBY ATMOS"; audioBadge = "◎ Dolby Atmos"; }
+                else if (a.equals("EAC3")) { a = "DOLBY E-AC3"; audioBadge = "◎ Dolby Digital+"; }
+                else if (a.equals("AC3")) { a = "DOLBY AC3"; audioBadge = "◎ Dolby Digital"; }
+                else if (a.contains("DTS")) { a = "DTS"; audioBadge = "◎ DTS Audio"; }
+                else if (a.equals("FLAC") || a.equals("ALAC") || a.equals("RAW")) { audioBadge = "∿ Hi-Res Lossless"; }
+                else if (a.equals("OPUS")) { audioBadge = "∿ Opus Hi-Res"; }
+                if (sb.length() > 0) sb.append(" • ");
+                sb.append(a);
+                if (af.channelCount >= 6) sb.append(" 5.1");
+            }
+            if (sb.length() > 0) vidCodec = sb.toString();
+        }
+        if (MainActivity.sharedFxMode == MainActivity.FX_DOLBY_ATMOS) audioBadge = "◎ Dolby Atmos";
+        else if (MainActivity.sharedFxMode == MainActivity.FX_DOLBY_CINEMA) audioBadge = "◎ Dolby Digital";
+        else if (MainActivity.sharedFxMode == MainActivity.FX_VOCAL_DIALOG) audioBadge = "🎙 Dialogue Boost";
+
+        vCodecPill.setText(vidCodec);
+        amQualityBadge.setText(audioBadge);
+
+        if (audioOnly && lyricsVisible && !MainActivity.sharedId.equals(lastLyricsTrackId)) {
+            fetchSyncedLyricsAuto(MainActivity.sharedTitle, MainActivity.sharedArtist);
+        }
+
+        if (playing && !audioOnly) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+
+        updatePipParamsSafe();
+    }
+
+    private void switchAudioOnlyMode(boolean audioOnly) {
+        MainActivity.sharedAudioOnly = audioOnly;
+        if (audioOnly) setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
+        else setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+        attachVideoOutputSurface();
+        MainActivity.MediaPlaybackService svc = MainActivity.getService();
+        if (svc != null) svc.refreshNotification(false);
+        refreshAllUI();
+        showOsd(audioOnly ? "Apple Music Mode (Audio)" : "Video Mode");
+    }
+
+    private void showDolbyAtmosDialog() {
+        String[] items = {
+                "∿ Lossless Direct (Bit-Clean, No DSP)",
+                "◎ Dolby Atmos / Spatial 3D Surround",
+                "🎬 Dolby Digital Cinema (Punchy 3D + Vocals)",
+                "🎙 Apple Enhance Dialogue (Clear Vocals)",
+                "🔊 Deep Bass Studio",
+                "⚙ Open Phone Dolby Atmos / Sound Settings"
+        };
+        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("Dolby Atmos & Spatial Audio")
+                .setSingleChoiceItems(items, MainActivity.sharedFxMode, (d, which) -> {
+                    d.dismiss();
+                    if (which == 5) {
+                        try { startActivity(new Intent(Settings.ACTION_SOUND_SETTINGS)); }
+                        catch (Exception ignored) {}
+                        return;
+                    }
+                    MainActivity.sharedFxMode = which;
+                    MainActivity.MediaPlaybackService svc = MainActivity.getService();
+                    if (svc != null) svc.applyAudioEffects();
+                    refreshAllUI();
+                    showOsd(FX_NAMES[which]);
+                })
+                .setNegativeButton("Close", null).show();
+    }
+
+    private void showQueueDialog() {
+        List<String> names = new ArrayList<>();
+        synchronized (MainActivity.sharedQueue) {
+            for (int i = 0; i < MainActivity.sharedQueue.size(); i++) {
+                MainActivity.QueueTrack t = MainActivity.sharedQueue.get(i);
+                names.add(((i == MainActivity.sharedQueueIndex) ? "▶ " : "") + t.title);
+            }
+        }
+        if (names.isEmpty()) { showOsd("Queue is empty"); return; }
+        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("Up Next Queue (" + names.size() + ")")
+                .setItems(names.toArray(new String[0]), (d, which) -> {
+                    MainActivity.MediaPlaybackService svc = MainActivity.getService();
+                    if (svc != null) svc.playQueueIndex(which);
+                })
+                .setNegativeButton("Close", null).show();
+    }
+
     private void showAudioTrackDialog() {
-        if (player == null) return;
-        Tracks tracks = player.getCurrentTracks();
+        ExoPlayer ep = getPlayer(); if (ep == null) return;
+        Tracks tracks = ep.getCurrentTracks();
         List<String> labels = new ArrayList<>();
         List<Tracks.Group> groups = new ArrayList<>();
-        List<Integer> trackIndices = new ArrayList<>();
-        int checked = 0;
-
-        int num = 1;
+        List<Integer> idxs = new ArrayList<>();
+        int checked = 0, num = 1;
         for (Tracks.Group g : tracks.getGroups()) {
             if (g.getType() != C.TRACK_TYPE_AUDIO) continue;
             for (int i = 0; i < g.length; i++) {
@@ -962,46 +1256,33 @@ public class NativePlayerActivity extends Activity implements MainActivity.Media
                 String lbl = (f.label != null && !f.label.isEmpty()) ? f.label : lang;
                 String mime = f.sampleMimeType != null ? f.sampleMimeType.replace("audio/", "").toUpperCase(Locale.ROOT) : "";
                 String ch = f.channelCount > 0 ? (f.channelCount + "ch") : "";
-                String sr = f.sampleRate > 0 ? ((f.sampleRate / 1000) + "kHz") : "";
-                String sup = g.isTrackSupported(i) ? "" : " [Unsupported]";
                 if (g.isTrackSelected(i)) checked = labels.size();
-                labels.add(lbl + " • " + mime + " " + ch + " " + sr + sup);
-                groups.add(g);
-                trackIndices.add(i);
-                num++;
+                labels.add(lbl + " • " + mime + " " + ch);
+                groups.add(g); idxs.add(i); num++;
             }
         }
-        if (labels.isEmpty()) { showOsd("No extra audio tracks found"); return; }
-
+        if (labels.isEmpty()) { showOsd("Single audio track"); return; }
         new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
                 .setTitle("Audio Track (Dual Audio / FFmpeg)")
                 .setSingleChoiceItems(labels.toArray(new String[0]), checked, (d, which) -> {
                     TrackGroup tg = groups.get(which).getMediaTrackGroup();
-                    TrackSelectionParameters params = player.getTrackSelectionParameters().buildUpon()
+                    ep.setTrackSelectionParameters(ep.getTrackSelectionParameters().buildUpon()
                             .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
-                            .addOverride(new TrackSelectionOverride(tg, trackIndices.get(which)))
-                            .build();
-                    player.setTrackSelectionParameters(params);
+                            .addOverride(new TrackSelectionOverride(tg, idxs.get(which))).build());
                     showOsd("Audio: " + labels.get(which).split("•")[0].trim());
                     d.dismiss();
                 })
-                .setNegativeButton("Cancel", null)
-                .show();
+                .setNegativeButton("Cancel", null).show();
     }
 
     private void showSubtitleDialog() {
-        if (player == null) return;
-        Tracks tracks = player.getCurrentTracks();
+        ExoPlayer ep = getPlayer(); if (ep == null) return;
+        Tracks tracks = ep.getCurrentTracks();
         List<String> labels = new ArrayList<>();
         List<Tracks.Group> groups = new ArrayList<>();
-        List<Integer> trackIndices = new ArrayList<>();
-
-        labels.add("Off (Disable Subtitles)");
-        groups.add(null);
-        trackIndices.add(-1);
-
-        int checked = 0;
-        int num = 1;
+        List<Integer> idxs = new ArrayList<>();
+        labels.add("Off (Disable Subtitles)"); groups.add(null); idxs.add(-1);
+        int checked = 0, num = 1;
         for (Tracks.Group g : tracks.getGroups()) {
             if (g.getType() != C.TRACK_TYPE_TEXT) continue;
             for (int i = 0; i < g.length; i++) {
@@ -1009,16 +1290,12 @@ public class NativePlayerActivity extends Activity implements MainActivity.Media
                 String lang = f.language != null ? new Locale(f.language).getDisplayLanguage() : "Subtitle " + num;
                 String lbl = (f.label != null && !f.label.isEmpty()) ? f.label : lang;
                 if (g.isTrackSelected(i)) checked = labels.size();
-                labels.add(lbl);
-                groups.add(g);
-                trackIndices.add(i);
-                num++;
+                labels.add(lbl); groups.add(g); idxs.add(i); num++;
             }
         }
         labels.add("+ Load External .srt / .vtt File");
-
         new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-                .setTitle("Subtitles (Embedded + External)")
+                .setTitle("Subtitles")
                 .setSingleChoiceItems(labels.toArray(new String[0]), checked, (d, which) -> {
                     d.dismiss();
                     if (which == labels.size() - 1) {
@@ -1027,105 +1304,98 @@ public class NativePlayerActivity extends Activity implements MainActivity.Media
                         pick.setType("*/*");
                         startActivityForResult(pick, REQ_SUBTITLE);
                     } else if (which == 0) {
-                        TrackSelectionParameters params = player.getTrackSelectionParameters().buildUpon()
-                                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
-                                .build();
-                        player.setTrackSelectionParameters(params);
+                        ep.setTrackSelectionParameters(ep.getTrackSelectionParameters().buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true).build());
                         showOsd("Subtitles: Off");
                     } else {
                         TrackGroup tg = groups.get(which).getMediaTrackGroup();
-                        TrackSelectionParameters params = player.getTrackSelectionParameters().buildUpon()
+                        ep.setTrackSelectionParameters(ep.getTrackSelectionParameters().buildUpon()
                                 .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
                                 .clearOverridesOfType(C.TRACK_TYPE_TEXT)
-                                .addOverride(new TrackSelectionOverride(tg, trackIndices.get(which)))
-                                .build();
-                        player.setTrackSelectionParameters(params);
+                                .addOverride(new TrackSelectionOverride(tg, idxs.get(which))).build());
                         showOsd("Subtitle: " + labels.get(which));
                     }
                 })
-                .setNegativeButton("Cancel", null)
-                .show();
+                .setNegativeButton("Cancel", null).show();
     }
 
     private void showColorModeDialog() {
         new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-                .setTitle("GPU Color Mode")
+                .setTitle("GPU Color Mode (Standard = Max 4K60 Speed)")
                 .setSingleChoiceItems(COLOR_NAMES, colorModeIdx, (d, which) -> {
-                    applyColorMode(which);
+                    colorModeIdx = which;
+                    attachVideoOutputSurface();
                     showOsd("Color: " + COLOR_NAMES[which]);
                     d.dismiss();
                 })
-                .setNegativeButton("Cancel", null)
-                .show();
+                .setNegativeButton("Cancel", null).show();
     }
 
     private void showSpeedDialog() {
         final float[] speeds = {0.25f, 0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f, 3f, 4f};
         String[] labels = {"0.25x", "0.5x", "0.75x", "1x (Normal)", "1.25x", "1.5x", "2x", "3x", "4x"};
         int checked = 3;
-        for (int i = 0; i < speeds.length; i++) if (Math.abs(speeds[i] - playbackSpeed) < 0.01f) checked = i;
+        for (int i = 0; i < speeds.length; i++) if (Math.abs(speeds[i] - MainActivity.sharedSpeed) < 0.01f) checked = i;
         new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
                 .setTitle("Playback Speed")
                 .setSingleChoiceItems(labels, checked, (d, which) -> {
-                    playbackSpeed = speeds[which];
-                    if (player != null) player.setPlaybackParameters(new PlaybackParameters(playbackSpeed));
-                    speedBtn.setText(playbackSpeed == 1f ? "1x" : playbackSpeed + "x");
+                    MainActivity.sharedSpeed = speeds[which];
+                    ExoPlayer ep = getPlayer();
+                    if (ep != null) ep.setPlaybackParameters(new PlaybackParameters(MainActivity.sharedSpeed));
+                    vSpeedBtn.setText(MainActivity.sharedSpeed == 1f ? "1x" : MainActivity.sharedSpeed + "x");
                     showOsd("Speed: " + labels[which]);
                     d.dismiss();
-                })
-                .show();
+                }).show();
     }
 
     private void showMoreMenuDialog() {
-        boolean rep = player != null && player.getRepeatMode() == Player.REPEAT_MODE_ONE;
+        ExoPlayer ep = getPlayer();
+        boolean rep = ep != null && ep.getRepeatMode() == Player.REPEAT_MODE_ONE;
         String[] opts = {
-                "Video Quality (HLS/DASH)",
-                "Audio Boost (Current: " + volPct + "%)",
-                "Repeat One: " + (rep ? "ON" : "OFF"),
-                "Background Play: " + (bgPlayEnabled ? "ON" : "OFF"),
-                "Sleep Timer",
-                "Decoder: " + (preferFfmpeg ? "FFmpeg Prefer" : "HW+ Auto FFmpeg"),
-                "Codec & Stream Info"
+                "◎ Dolby Atmos & Spatial Audio (" + FX_NAMES[MainActivity.sharedFxMode] + ")",
+                "🔊 Audio Boost (" + volPct + "%)",
+                "📺 Video Quality (HLS/DASH)",
+                "🔁 Repeat One: " + (rep ? "ON" : "OFF"),
+                "🎧 Background Play: " + (MainActivity.sharedBgPlay ? "ON" : "OFF"),
+                "🌙 Sleep Timer",
+                "🎛 Decoder: " + (MainActivity.sharedPreferFfmpeg ? "FFmpeg Prefer" : "HW+ Auto FFmpeg"),
+                "ℹ Codec & Stream Info"
         };
         new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-                .setTitle("Media3 + FFmpeg Settings")
+                .setTitle("TubeMX Pro v15 Settings")
                 .setItems(opts, (d, which) -> {
                     switch (which) {
-                        case 0: showVideoQualityDialog(); break;
+                        case 0: showDolbyAtmosDialog(); break;
                         case 1:
                             volPct = volPct < 150 ? 150 : (volPct < 200 ? 200 : 100);
                             applyVolumeLevel(volPct);
                             showOsd("Audio Boost: " + volPct + "%");
                             break;
-                        case 2:
-                            if (player != null) {
-                                boolean next = player.getRepeatMode() != Player.REPEAT_MODE_ONE;
-                                player.setRepeatMode(next ? Player.REPEAT_MODE_ONE : Player.REPEAT_MODE_OFF);
+                        case 2: showVideoQualityDialog(); break;
+                        case 3:
+                            if (ep != null) {
+                                boolean next = ep.getRepeatMode() != Player.REPEAT_MODE_ONE;
+                                ep.setRepeatMode(next ? Player.REPEAT_MODE_ONE : Player.REPEAT_MODE_OFF);
                                 showOsd("Repeat One: " + (next ? "ON" : "OFF"));
                             }
                             break;
-                        case 3:
-                            bgPlayEnabled = !bgPlayEnabled;
-                            syncServiceState();
-                            showOsd("Background Play: " + (bgPlayEnabled ? "ON" : "OFF"));
+                        case 4:
+                            MainActivity.sharedBgPlay = !MainActivity.sharedBgPlay;
+                            showOsd("Background Play: " + (MainActivity.sharedBgPlay ? "ON" : "OFF"));
                             break;
-                        case 4: showSleepDialog(); break;
-                        case 5: toggleDecoderMode(); break;
-                        case 6: showCodecInfoDialog(); break;
+                        case 5: showSleepDialog(); break;
+                        case 6: toggleDecoderMode(); break;
+                        case 7: showCodecInfoDialog(); break;
                     }
-                })
-                .show();
+                }).show();
     }
 
     private void showVideoQualityDialog() {
-        if (player == null) return;
-        Tracks tracks = player.getCurrentTracks();
+        ExoPlayer ep = getPlayer(); if (ep == null) return;
+        Tracks tracks = ep.getCurrentTracks();
         List<String> labels = new ArrayList<>();
         List<Tracks.Group> groups = new ArrayList<>();
-        List<Integer> indices = new ArrayList<>();
-        labels.add("Auto (Recommended)");
-        groups.add(null);
-        indices.add(-1);
+        List<Integer> idxs = new ArrayList<>();
+        labels.add("Auto (Recommended)"); groups.add(null); idxs.add(-1);
         for (Tracks.Group g : tracks.getGroups()) {
             if (g.getType() != C.TRACK_TYPE_VIDEO) continue;
             for (int i = 0; i < g.length; i++) {
@@ -1133,21 +1403,18 @@ public class NativePlayerActivity extends Activity implements MainActivity.Media
                 if (f.height > 0) {
                     String br = f.bitrate > 0 ? String.format(Locale.US, " • %.1f Mbps", f.bitrate / 1_000_000f) : "";
                     labels.add(f.height + "p" + br + (g.isTrackSelected(i) ? " ✓" : ""));
-                    groups.add(g);
-                    indices.add(i);
+                    groups.add(g); idxs.add(i);
                 }
             }
         }
         new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
                 .setTitle("Video Quality")
                 .setItems(labels.toArray(new String[0]), (d, which) -> {
-                    TrackSelectionParameters.Builder b = player.getTrackSelectionParameters().buildUpon()
-                            .clearOverridesOfType(C.TRACK_TYPE_VIDEO);
-                    if (which > 0) b.addOverride(new TrackSelectionOverride(groups.get(which).getMediaTrackGroup(), indices.get(which)));
-                    player.setTrackSelectionParameters(b.build());
+                    TrackSelectionParameters.Builder b = ep.getTrackSelectionParameters().buildUpon().clearOverridesOfType(C.TRACK_TYPE_VIDEO);
+                    if (which > 0) b.addOverride(new TrackSelectionOverride(groups.get(which).getMediaTrackGroup(), idxs.get(which)));
+                    ep.setTrackSelectionParameters(b.build());
                     showOsd("Quality: " + labels.get(which));
-                })
-                .show();
+                }).show();
     }
 
     private void showSleepDialog() {
@@ -1156,44 +1423,65 @@ public class NativePlayerActivity extends Activity implements MainActivity.Media
         new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
                 .setTitle("Sleep Timer")
                 .setItems(labels, (d, which) -> {
-                    handler.removeCallbacks(sleepFire);
-                    sleepAtEnd = false;
-                    sleepEndAt = 0;
-                    if (mins[which] == -1) { sleepAtEnd = true; showOsd("Sleep: End of Track"); }
-                    else if (mins[which] > 0) {
-                        sleepEndAt = System.currentTimeMillis() + mins[which] * 60000L;
-                        handler.postDelayed(sleepFire, mins[which] * 60000L);
-                        showOsd("Sleep Timer: " + mins[which] + " min");
-                    } else { showOsd("Sleep Timer: Off"); }
-                })
-                .show();
+                    MainActivity.MediaPlaybackService svc = MainActivity.getService();
+                    if (svc != null) svc.setSleepTimer(mins[which]);
+                    showOsd("Sleep Timer: " + labels[which]);
+                }).show();
     }
 
     private void showCodecInfoDialog() {
-        if (player == null) return;
-        Format vf = player.getVideoFormat();
-        Format af = player.getAudioFormat();
-        String info = "Engine: AndroidX Media3 ExoPlayer + Jellyfin FFmpeg\n"
-                + "Decoder Mode: " + (preferFfmpeg ? "FFmpeg Prefer" : "HW+ Auto FFmpeg Fallback") + "\n\n"
-                + "Video: " + (vf != null ? (vf.width + "x" + vf.height + " @ " + Math.round(Math.max(0, vf.frameRate)) + "fps\nCodec: " + vf.sampleMimeType + " (" + vf.codecs + ")") : "Audio Only") + "\n\n"
+        ExoPlayer ep = getPlayer(); if (ep == null) return;
+        Format vf = ep.getVideoFormat();
+        Format af = ep.getAudioFormat();
+        String fpsStr = (vf != null && vf.frameRate > 0) ? (Math.round(vf.frameRate) + "fps") : "Auto";
+        String surfStr = (colorModeIdx == 0) ? "SurfaceView (0-Copy HW Overlay)" : "TextureView (GPU ColorMatrix)";
+        String info = "Engine: Media3 ExoPlayer + Jellyfin FFmpeg\n"
+                + "Video Surface: " + surfStr + "\n"
+                + "Decoder: " + (MainActivity.sharedPreferFfmpeg ? "FFmpeg Prefer" : "HW+ Async MediaCodec + FFmpeg") + "\n"
+                + "Audio FX: " + FX_NAMES[MainActivity.sharedFxMode] + "\n\n"
+                + "Video: " + (vf != null ? (vf.width + "x" + vf.height + " @ " + fpsStr + "\nCodec: " + vf.sampleMimeType) : "Audio Only") + "\n\n"
                 + "Audio: " + (af != null ? (af.sampleMimeType + " • " + af.channelCount + "ch • " + af.sampleRate + " Hz"
                 + (af.bitrate > 0 ? " • " + (af.bitrate / 1000) + " kbps" : "")) : "None") + "\n"
                 + "Volume / Boost: " + volPct + "%";
         new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
                 .setTitle("Media & Codec Info")
                 .setMessage(info)
-                .setPositiveButton("OK", null)
-                .show();
+                .setPositiveButton("OK", null).show();
+    }
+
+    private void toggleDecoderMode() {
+        ExoPlayer ep = getPlayer();
+        long pos = ep != null ? Math.max(0L, ep.getCurrentPosition()) : 0L;
+        MainActivity.sharedPreferFfmpeg = !MainActivity.sharedPreferFfmpeg;
+        MainActivity.MediaPlaybackService svc = MainActivity.getService();
+        if (svc != null) {
+            svc.rebuildPlayer(pos);
+            attachVideoOutputSurface();
+        }
+        showOsd(MainActivity.sharedPreferFfmpeg ? "Decoder: FFmpeg Prefer" : "Decoder: HW+ Async");
+    }
+
+    private void cycleFitMode() {
+        fitMode = (fitMode + 1) % FIT_NAMES.length;
+        zoomScale = 1f;
+        vFitBtn.setText(fitMode == 0 ? "Fit" : FIT_NAMES[fitMode].split(" ")[0]);
+        updateVideoTransform();
+        showOsd(FIT_NAMES[fitMode]);
+    }
+
+    private void toggleOrientation() {
+        boolean land = getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
+        setRequestedOrientation(land ? ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT : ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
     }
 
     // =========================================================================
-    // GESTURES: 1-TAP, DOUBLE-TAP ±10s, HOLD 2x, SWIPE BRIGHT/VOL, PINCH ZOOM
+    // VIDEO GESTURES (1-TAP, DOUBLE-TAP ±10s, HOLD 2x, SWIPE BRIGHT/VOL, PINCH)
     // =========================================================================
-    private void setupGestures() {
+    private void setupVideoGestures() {
         scaleDetector = new ScaleGestureDetector(this, new ScaleGestureDetector.SimpleOnScaleGestureListener() {
             @Override
             public boolean onScale(ScaleGestureDetector d) {
-                if (isLocked || isAudioOnly) return false;
+                if (isLocked || MainActivity.sharedAudioOnly) return false;
                 zoomScale = Math.max(0.5f, Math.min(3.5f, zoomScale * d.getScaleFactor()));
                 updateVideoTransform();
                 showOsd("Zoom: " + Math.round(zoomScale * 100) + "%");
@@ -1208,54 +1496,51 @@ public class NativePlayerActivity extends Activity implements MainActivity.Media
                 setControlsVisible(!controlsVisible);
                 return true;
             }
-
             @Override
             public boolean onDoubleTap(MotionEvent e) {
-                if (isLocked || player == null) return true;
-                float rel = e.getX() / Math.max(1f, root.getWidth());
-                if (rel < 0.35f) skipBy(-skipSec);
-                else if (rel > 0.65f) skipBy(skipSec);
-                else togglePlay();
+                if (isLocked || getPlayer() == null) return true;
+                float rel = e.getX() / Math.max(1f, videoRoot.getWidth());
+                if (rel < 0.35f) skipBy(-MainActivity.sharedSkipSec);
+                else if (rel > 0.65f) skipBy(MainActivity.sharedSkipSec);
+                else MainActivity.sendServiceCmd(NativePlayerActivity.this, "toggle");
                 return true;
             }
-
             @Override
             public void onLongPress(MotionEvent e) {
-                if (isLocked || player == null || !player.isPlaying() || swipeMode != 0) return;
+                ExoPlayer ep = getPlayer();
+                if (isLocked || ep == null || !ep.isPlaying() || swipeMode != 0) return;
                 swipeMode = 3;
-                speedBeforeHold = playbackSpeed;
-                player.setPlaybackParameters(new PlaybackParameters(2.0f));
+                speedBeforeHold = MainActivity.sharedSpeed;
+                ep.setPlaybackParameters(new PlaybackParameters(2.0f));
                 showOsd("2x Speed (Hold)");
             }
         });
 
-        root.setOnTouchListener((v, e) -> {
-            if (inPipMode) return false;
+        videoRoot.setOnTouchListener((v, e) -> {
+            if (inPipMode || MainActivity.sharedAudioOnly) return false;
             scaleDetector.onTouchEvent(e);
             if (scaleDetector.isInProgress()) return true;
             gestureDetector.onTouchEvent(e);
-
             if (isLocked) return true;
 
             switch (e.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
-                    swipeMode = 0;
-                    swipeStartY = e.getY();
-                    readInitialHardwareState();
-                    swipeStartVal = e.getX() < root.getWidth() / 2f ? brightPct : volPct;
+                    swipeMode = 0; swipeStartY = e.getY();
+                    readHardwareState();
+                    swipeStartVal = e.getX() < videoRoot.getWidth() / 2f ? brightPct : volPct;
                     break;
                 case MotionEvent.ACTION_MOVE:
                     if (e.getPointerCount() == 1 && swipeMode != 3) {
                         float dy = swipeStartY - e.getY();
                         if (swipeMode == 0 && Math.abs(dy) > dp(22)) {
-                            swipeMode = e.getX() < root.getWidth() / 2f ? 1 : 2;
+                            swipeMode = e.getX() < videoRoot.getWidth() / 2f ? 1 : 2;
                         }
                         if (swipeMode == 1) {
-                            int b = Math.max(2, Math.min(100, swipeStartVal + Math.round((dy / Math.max(1f, root.getHeight())) * 130f)));
+                            int b = Math.max(2, Math.min(100, swipeStartVal + Math.round((dy / Math.max(1f, videoRoot.getHeight())) * 130f)));
                             applyBrightnessLevel(b);
                             showHud(brightHud, brightFill, brightValTxt, b, 100);
                         } else if (swipeMode == 2) {
-                            int vol = Math.max(0, Math.min(200, swipeStartVal + Math.round((dy / Math.max(1f, root.getHeight())) * 180f)));
+                            int vol = Math.max(0, Math.min(200, swipeStartVal + Math.round((dy / Math.max(1f, videoRoot.getHeight())) * 180f)));
                             applyVolumeLevel(vol);
                             showHud(volHud, volFill, volValTxt, vol, 200);
                         }
@@ -1263,8 +1548,9 @@ public class NativePlayerActivity extends Activity implements MainActivity.Media
                     break;
                 case MotionEvent.ACTION_UP:
                 case MotionEvent.ACTION_CANCEL:
-                    if (swipeMode == 3 && player != null) {
-                        player.setPlaybackParameters(new PlaybackParameters(speedBeforeHold));
+                    ExoPlayer ep = getPlayer();
+                    if (swipeMode == 3 && ep != null) {
+                        ep.setPlaybackParameters(new PlaybackParameters(speedBeforeHold));
                         showOsd("Speed: " + speedBeforeHold + "x");
                     }
                     brightHud.setVisibility(View.GONE);
@@ -1295,83 +1581,46 @@ public class NativePlayerActivity extends Activity implements MainActivity.Media
 
     private void applyVolumeLevel(int pct) {
         volPct = Math.max(0, Math.min(200, pct));
+        MainActivity.sharedVolBoostPct = volPct;
         if (audioManager != null) {
             int max = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
             int target = Math.round((Math.min(100, volPct) / 100f) * max);
             audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, Math.max(0, Math.min(max, target)), 0);
         }
-        applyAudioBoost();
+        if (amVolBar != null && !amVolBar.isPressed()) amVolBar.setProgress(Math.min(150, volPct));
+        MainActivity.MediaPlaybackService svc = MainActivity.getService();
+        if (svc != null) svc.applyAudioEffects();
     }
 
     private void skipBy(int sec) {
-        if (player == null) return;
-        long dur = player.getDuration();
-        long pos = Math.max(0, player.getCurrentPosition() + sec * 1000L);
+        ExoPlayer ep = getPlayer(); if (ep == null) return;
+        long dur = ep.getDuration();
+        long pos = Math.max(0L, ep.getCurrentPosition() + sec * 1000L);
         if (dur > 0) pos = Math.min(dur, pos);
-        player.seekTo(pos);
+        ep.seekTo(pos);
         accumSkip = (accumSkip != 0 && ((accumSkip > 0) == (sec > 0))) ? accumSkip + sec : sec;
         showOsd((accumSkip > 0 ? "+" : "") + accumSkip + "s");
         handler.removeCallbacks(resetAccumSkip);
         handler.postDelayed(resetAccumSkip, 700);
-        syncServiceState();
-    }
-
-    // =========================================================================
-    // SONG|VIDEO MODE, LOCK, PiP, BACKGROUND SERVICE & LIFECYCLE
-    // =========================================================================
-    private void setAudioOnlyMode(boolean on, boolean notify) {
-        isAudioOnly = on;
-        audioOnlyOverlay.setVisibility(on ? View.VISIBLE : View.GONE);
-        videoView.setVisibility(on ? View.INVISIBLE : View.VISIBLE);
-        subtitleView.setVisibility(on ? View.GONE : View.VISIBLE);
-
-        songModeBtn.setBackground(on ? pillBg(Color.WHITE, 18, 0) : null);
-        songModeBtn.setTextColor(on ? Color.BLACK : 0xCCFFFFFF);
-        videoModeBtn.setBackground(!on ? pillBg(Color.WHITE, 18, 0) : null);
-        videoModeBtn.setTextColor(!on ? Color.BLACK : 0xCCFFFFFF);
-
-        updateKeepScreenOn();
-        syncServiceState();
-        updatePipParamsSafe();
-        if (notify) showOsd(on ? "Song Mode (Background Audio)" : "Video Mode");
-    }
-
-    private void updateKeepScreenOn() {
-        boolean on = player != null && player.isPlaying() && !isAudioOnly;
-        if (on) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-    }
-
-    private void togglePlay() {
-        if (player == null) return;
-        if (player.isPlaying()) player.pause();
-        else player.play();
-    }
-
-    private void toggleOrientation() {
-        boolean land = getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
-        setRequestedOrientation(land ? ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT : ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
     }
 
     private void setControlsVisible(boolean vis) {
         controlsVisible = vis;
-        overlay.setVisibility(vis ? View.VISIBLE : View.GONE);
+        videoOverlay.setVisibility(vis ? View.VISIBLE : View.GONE);
         if (vis) scheduleHideControls();
         else handler.removeCallbacks(hideControlsRun);
     }
 
     private void scheduleHideControls() {
         handler.removeCallbacks(hideControlsRun);
-        if (player != null && player.isPlaying() && !isSeeking) {
+        ExoPlayer ep = getPlayer();
+        if (ep != null && ep.isPlaying() && !isSeekingVideo && !MainActivity.sharedAudioOnly) {
             handler.postDelayed(hideControlsRun, 3800);
         }
     }
 
     private void lockScreen() {
-        isLocked = true; unlockTaps = 0;
-        setControlsVisible(false);
-        showUnlockBtn();
-        showOsd("Screen Locked");
+        isLocked = true; unlockTaps = 0; setControlsVisible(false); showUnlockBtn(); showOsd("Screen Locked");
     }
 
     private void showUnlockBtn() {
@@ -1383,39 +1632,43 @@ public class NativePlayerActivity extends Activity implements MainActivity.Media
     private void handleUnlockTap() {
         unlockTaps++;
         if (unlockTaps >= 2) {
-            isLocked = false; unlockTaps = 0;
-            unlockBtn.setVisibility(View.GONE);
-            setControlsVisible(true);
-            showOsd("Unlocked");
+            isLocked = false; unlockTaps = 0; unlockBtn.setVisibility(View.GONE); setControlsVisible(true); showOsd("Unlocked");
         } else {
             unlockBtn.setText("🔒 Tap again to Unlock");
             handler.removeCallbacks(hideUnlockRun);
-            handler.postDelayed(() -> {
-                unlockTaps = 0;
-                unlockBtn.setText("🔒 Double-Tap to Unlock");
-                unlockBtn.setVisibility(View.GONE);
-            }, 1300);
+            handler.postDelayed(() -> { unlockTaps = 0; unlockBtn.setText("🔒 Double-Tap to Unlock"); unlockBtn.setVisibility(View.GONE); }, 1300);
         }
     }
 
     private void showOsd(String msg) {
-        osdView.setText(msg);
-        osdView.setVisibility(View.VISIBLE);
+        osdView.setText(msg); osdView.setVisibility(View.VISIBLE);
         handler.removeCallbacks(hideOsdRun);
         handler.postDelayed(hideOsdRun, 1000);
     }
 
-    private void updateProgressUI() {
-        if (player == null || isSeeking) return;
-        long dur = player.getDuration();
-        long pos = player.getCurrentPosition();
-        long buf = player.getBufferedPosition();
+    private void updateProgressAndLyrics() {
+        ExoPlayer ep = getPlayer();
+        if (ep == null) return;
+        loadingSpinner.setVisibility((!MainActivity.sharedAudioOnly && ep.getPlaybackState() == Player.STATE_BUFFERING) ? View.VISIBLE : View.GONE);
+        long dur = ep.getDuration();
+        long pos = Math.max(0L, ep.getCurrentPosition());
+        long buf = Math.max(0L, ep.getBufferedPosition());
         if (dur > 0) {
-            timeCur.setText(fmtTime(pos));
-            timeDur.setText(fmtTime(dur));
-            seekBar.setProgress((int) ((pos * 1000L) / dur));
-            seekBar.setSecondaryProgress((int) ((buf * 1000L) / dur));
+            int permille = (int) ((pos * 1000L) / dur);
+            int bufPermille = (int) ((buf * 1000L) / dur);
+            if (!isSeekingVideo) {
+                vTimeCur.setText(fmtTime(pos));
+                vTimeDur.setText(fmtTime(dur));
+                vSeekBar.setProgress(permille);
+                vSeekBar.setSecondaryProgress(bufPermille);
+            }
+            if (!isSeekingAudio) {
+                amTimeCur.setText(fmtTime(pos));
+                amTimeRem.setText("-" + fmtTime(Math.max(0L, dur - pos)));
+                amSeekBar.setProgress(permille);
+            }
         }
+        highlightActiveLyric(pos);
     }
 
     private String fmtTime(long ms) {
@@ -1426,28 +1679,24 @@ public class NativePlayerActivity extends Activity implements MainActivity.Media
                 : String.format(Locale.US, "%d:%02d", m, sec);
     }
 
-    // =========================================================================
-    // NATIVE PiP & UNIFIED FOREGROUND MEDIA SERVICE SYNC
-    // =========================================================================
     private PictureInPictureParams buildPipParams() {
         if (Build.VERSION.SDK_INT < 26) return null;
-        int w = videoW > 0 ? videoW : 16, h = videoH > 0 ? videoH : 9;
+        int w = MainActivity.sharedVideoW > 0 ? MainActivity.sharedVideoW : 16;
+        int h = MainActivity.sharedVideoH > 0 ? MainActivity.sharedVideoH : 9;
         float ratio = (float) w / (float) h;
         if (ratio < 0.42f) { w = 42; h = 100; }
         else if (ratio > 2.38f) { w = 238; h = 100; }
 
-        PictureInPictureParams.Builder b = new PictureInPictureParams.Builder()
-                .setAspectRatio(new Rational(w, h));
-        boolean playing = player != null && player.isPlaying();
+        PictureInPictureParams.Builder b = new PictureInPictureParams.Builder().setAspectRatio(new Rational(w, h));
+        ExoPlayer ep = getPlayer();
+        boolean playing = ep != null && ep.isPlaying();
         List<RemoteAction> acts = new ArrayList<>();
         acts.add(makePipAction(android.R.drawable.ic_media_previous, "Prev", "prev", 201));
-        acts.add(makePipAction(playing ? android.R.drawable.ic_media_pause : android.R.drawable.ic_media_play,
-                playing ? "Pause" : "Play", "toggle", 202));
+        acts.add(makePipAction(playing ? android.R.drawable.ic_media_pause : android.R.drawable.ic_media_play, playing ? "Pause" : "Play", "toggle", 202));
         acts.add(makePipAction(android.R.drawable.ic_media_next, "Next", "next", 203));
         b.setActions(acts);
-
         if (Build.VERSION.SDK_INT >= 31) {
-            b.setAutoEnterEnabled(playing && !isAudioOnly && autoPipEnabled);
+            b.setAutoEnterEnabled(playing && !MainActivity.sharedAudioOnly && MainActivity.sharedAutoPip);
             b.setSeamlessResizeEnabled(true);
         }
         return b.build();
@@ -1472,79 +1721,36 @@ public class NativePlayerActivity extends Activity implements MainActivity.Media
     }
 
     private void triggerPiP() {
-        if (isAudioOnly) {
-            syncServiceState();
-            moveTaskToBack(true);
-            return;
-        }
-        if (Build.VERSION.SDK_INT < 26) {
-            Toast.makeText(this, "PiP requires Android 8.0+", Toast.LENGTH_SHORT).show();
-            return;
-        }
+        if (MainActivity.sharedAudioOnly) { moveTaskToBack(true); return; }
+        if (Build.VERSION.SDK_INT < 26) { Toast.makeText(this, "PiP requires Android 8.0+", Toast.LENGTH_SHORT).show(); return; }
         try {
             PictureInPictureParams p = buildPipParams();
             if (p != null) enterPictureInPictureMode(p);
-        } catch (Exception e) {
-            Toast.makeText(this, "Enable Picture-in-Picture in App Settings", Toast.LENGTH_SHORT).show();
+        } catch (Exception e) { Toast.makeText(this, "Enable PiP in App Settings", Toast.LENGTH_SHORT).show(); }
+    }
+
+    private void minimizeAndKeepPlaying() {
+        if (!MainActivity.sharedBgPlay && !MainActivity.sharedAudioOnly) {
+            MainActivity.sendServiceCmd(this, "pause");
         }
+        MainActivity.notifyWebState();
+        finish();
     }
 
-    private void syncServiceState() {
-        if (player == null) return;
-        boolean playing = player.isPlaying();
-        long dur = Math.max(0L, player.getDuration());
-        long pos = Math.max(0L, player.getCurrentPosition());
-        MainActivity.updateExternalMediaService(
-                this, mediaTitle, mediaSub + (isAudioOnly ? " • Song Mode" : " • Media3"),
-                playing, dur, pos, artworkBmp, bgPlayEnabled || inPipMode, isInForeground || inPipMode);
-    }
-
-    private void loadArtworkAsync(String urlStr) {
-        if (urlStr == null || urlStr.isEmpty()) return;
-        new Thread(() -> {
-            try {
-                if (urlStr.startsWith("http://") || urlStr.startsWith("https://")) {
-                    HttpURLConnection c = (HttpURLConnection) new URL(urlStr).openConnection();
-                    c.setConnectTimeout(2500); c.setReadTimeout(2500);
-                    try (InputStream is = c.getInputStream()) { artworkBmp = BitmapFactory.decodeStream(is); }
-                    c.disconnect();
-                }
-            } catch (Exception ignored) {}
-            if (artworkBmp != null) {
-                runOnUiThread(() -> {
-                    audioCoverImg.setImageBitmap(artworkBmp);
-                    syncServiceState();
-                });
-            }
-        }).start();
-    }
-
+    @Override public void onEngineStateChanged() { refreshAllUI(); }
+    @Override public void onEngineVideoSize(int w, int h, float ratio) { updateVideoTransform(); updatePipParamsSafe(); }
+    @Override public void onEngineCues(CueGroup cues) { subtitleView.setCues(cues.cues); }
     @Override
-    public void onMediaCommand(String cmd) {
-        runOnUiThread(() -> {
-            if ("play".equals(cmd)) { if (player != null) player.play(); }
-            else if ("pause".equals(cmd)) { if (player != null) player.pause(); }
-            else if ("toggle".equals(cmd)) { togglePlay(); }
-            else if ("next".equals(cmd)) { finishWithResult("next"); }
-            else if ("prev".equals(cmd)) { finishWithResult("prev"); }
-            else if ("stop".equals(cmd)) { finishWithResult("close"); }
-        });
-    }
-
-    @Override
-    public void onMediaSeek(long posMs) {
-        runOnUiThread(() -> {
-            if (player != null) {
-                player.seekTo(Math.max(0L, posMs));
-                syncServiceState();
-            }
-        });
+    public void onEngineError(String message, boolean retriedFfmpeg) {
+        if (retriedFfmpeg) showOsd("Retrying with FFmpeg Decoder...");
+        else Toast.makeText(this, "Playback error: " + message, Toast.LENGTH_LONG).show();
     }
 
     @Override
     protected void onUserLeaveHint() {
         super.onUserLeaveHint();
-        if (player != null && player.isPlaying() && !isAudioOnly && autoPipEnabled) {
+        ExoPlayer ep = getPlayer();
+        if (ep != null && ep.isPlaying() && !MainActivity.sharedAudioOnly && MainActivity.sharedAutoPip) {
             if (Build.VERSION.SDK_INT >= 26 && Build.VERSION.SDK_INT < 31) triggerPiP();
         }
     }
@@ -1554,68 +1760,68 @@ public class NativePlayerActivity extends Activity implements MainActivity.Media
         super.onPictureInPictureModeChanged(isInPip, newConfig);
         inPipMode = isInPip;
         if (!isInPip) exitedPipRecently = true;
-        overlay.setVisibility(isInPip ? View.GONE : (controlsVisible ? View.VISIBLE : View.GONE));
+        videoOverlay.setVisibility(isInPip ? View.GONE : (controlsVisible ? View.VISIBLE : View.GONE));
         osdView.setVisibility(View.GONE);
-        applyImmersive();
+        applySystemBars();
     }
 
     @Override
     protected void onResume() {
         super.onResume();
-        isInForeground = true;
         exitedPipRecently = false;
-        MainActivity.registerMediaTarget(this);
-        applyImmersive();
+        MainActivity.setUiListener(this);
+        attachVideoOutputSurface();
+        refreshAllUI();
     }
 
     @Override
     protected void onPause() {
         super.onPause();
-        isInForeground = false;
-        if (!inPipMode && !bgPlayEnabled && player != null && player.isPlaying()) {
-            player.pause();
+        ExoPlayer ep = getPlayer();
+        if (!inPipMode && !MainActivity.sharedBgPlay && !MainActivity.sharedAudioOnly && ep != null && ep.isPlaying()) {
+            ep.pause();
         }
     }
 
     @Override
     protected void onStop() {
         super.onStop();
-        if (exitedPipRecently && !inPipMode && !isAudioOnly) {
+        if (exitedPipRecently && !inPipMode && !MainActivity.sharedAudioOnly && !MainActivity.sharedBgPlay) {
             exitedPipRecently = false;
-            if (player != null) player.pause();
-            MainActivity.stopExternalMediaService(this);
+            ExoPlayer ep = getPlayer();
+            if (ep != null) ep.pause();
         }
     }
 
     @Override
     protected void onActivityResult(int req, int res, Intent data) {
-        if (req == REQ_SUBTITLE && res == RESULT_OK && data != null && data.getData() != null) {
-            externalSubUri = data.getData();
-            String s = externalSubUri.toString().toLowerCase(Locale.ROOT);
-            externalSubMime = s.endsWith(".vtt") ? MimeTypes.TEXT_VTT : MimeTypes.APPLICATION_SUBRIP;
-            long pos = player != null ? Math.max(0L, player.getCurrentPosition()) : 0L;
-            initExoPlayer(pos);
-            showOsd("External Subtitle Loaded");
+        if (res != RESULT_OK || data == null || data.getData() == null) return;
+        Uri uri = data.getData();
+        if (req == REQ_SUBTITLE) {
+            MainActivity.sharedExtSubUri = uri;
+            String s = uri.toString().toLowerCase(Locale.ROOT);
+            MainActivity.sharedExtSubMime = s.endsWith(".vtt") ? MimeTypes.TEXT_VTT : MimeTypes.APPLICATION_SUBRIP;
+            ExoPlayer ep = getPlayer();
+            long pos = ep != null ? Math.max(0L, ep.getCurrentPosition()) : 0L;
+            MainActivity.MediaPlaybackService svc = MainActivity.getService();
+            if (svc != null) svc.prepareCurrentMedia(pos);
+            showOsd("Subtitle Loaded");
+        } else if (req == REQ_LRC_FILE) {
+            try (InputStream is = getContentResolver().openInputStream(uri);
+                 BufferedReader br = new BufferedReader(new InputStreamReader(is, "UTF-8"))) {
+                StringBuilder sb = new StringBuilder(); String ln;
+                while ((ln = br.readLine()) != null) sb.append(ln).append('\n');
+                parseAndRenderLrc(sb.toString());
+                showOsd("Synced Lyrics Loaded");
+            } catch (Exception e) { showOsd("Failed to read .lrc file"); }
         }
     }
 
     @Override
     public void onBackPressed() {
         if (isLocked) { showUnlockBtn(); return; }
-        finishWithResult("close");
-    }
-
-    private void finishWithResult(String action) {
-        resultAction = action;
-        long pos = player != null ? Math.max(0L, player.getCurrentPosition()) : 0L;
-        long dur = player != null ? Math.max(0L, player.getDuration()) : 0L;
-        Intent out = new Intent();
-        out.putExtra(RES_ID, itemId);
-        out.putExtra(RES_POS, pos / 1000.0);
-        out.putExtra(RES_DUR, dur / 1000.0);
-        out.putExtra(RES_ACTION, resultAction);
-        setResult(RESULT_OK, out);
-        finish();
+        if (MainActivity.sharedAudioOnly && lyricsVisible) { toggleLyricsView(); return; }
+        minimizeAndKeepPlaying();
     }
 
     @Override
@@ -1625,9 +1831,9 @@ public class NativePlayerActivity extends Activity implements MainActivity.Media
             try { unregisterReceiver(pipReceiver); } catch (Exception ignored) {}
             receiverRegistered = false;
         }
-        MainActivity.unregisterMediaTarget(this);
-        MainActivity.stopExternalMediaService(this);
-        releaseExoPlayer();
+        MainActivity.clearUiListener(this);
+        detachVideoOutputSurface();
+        MainActivity.notifyWebState();
         super.onDestroy();
     }
 }
