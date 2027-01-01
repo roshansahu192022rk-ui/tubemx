@@ -31,18 +31,43 @@ jobs:
           npx cap init "TubeMX Pro" "com.tubemx.pro" --web-dir www
           npx cap add android
 
-      - name: Add TubeMX Native Code, PiP & Background Play Manifest
+      - name: Inject Native Media3 + FFmpeg Player, Dependencies & Manifest
         run: |
           cp MainActivity.java android/app/src/main/java/com/tubemx/pro/MainActivity.java
+          cp NativePlayerActivity.java android/app/src/main/java/com/tubemx/pro/NativePlayerActivity.java
           python3 - << 'PY'
           import xml.etree.ElementTree as ET
 
-          path = "android/app/src/main/AndroidManifest.xml"
+          # 1. Inject Media3 (ExoPlayer + HLS + DASH + UI) + Jellyfin Prebuilt FFmpeg Decoder into build.gradle
+          gradle_path = "android/app/build.gradle"
+          with open(gradle_path, "r", encoding="utf-8") as f:
+              g = f.read()
+
+          media3_deps = """
+              // TubeMX Pro Hybrid Engine: AndroidX Media3 + Jellyfin FFmpeg Decoder
+              implementation 'androidx.media3:media3-exoplayer:1.4.1'
+              implementation 'androidx.media3:media3-exoplayer-hls:1.4.1'
+              implementation 'androidx.media3:media3-exoplayer-dash:1.4.1'
+              implementation 'androidx.media3:media3-datasource:1.4.1'
+              implementation 'androidx.media3:media3-ui:1.4.1'
+              implementation 'androidx.media3:media3-common:1.4.1'
+              implementation 'org.jellyfin.media3:media3-ffmpeg-decoder:1.4.1+1'
+          """
+          if "media3-exoplayer" not in g:
+              idx = g.find("dependencies {")
+              assert idx != -1, "dependencies block not found in android/app/build.gradle"
+              insert_at = idx + len("dependencies {")
+              g = g[:insert_at] + media3_deps + g[insert_at:]
+              with open(gradle_path, "w", encoding="utf-8") as f:
+                  f.write(g)
+          print("Injected Media3 + FFmpeg dependencies into android/app/build.gradle")
+
+          # 2. Patch AndroidManifest.xml (Permissions, PiP, NativePlayerActivity & ForegroundService)
+          manifest_path = "android/app/src/main/AndroidManifest.xml"
           NS = "http://schemas.android.com/apk/res/android"
           ET.register_namespace("android", NS)
-          tree = ET.parse(path)
+          tree = ET.parse(manifest_path)
           root = tree.getroot()
-
           def a(k): return f"{{{NS}}}{k}"
 
           perms = [
@@ -64,17 +89,25 @@ jobs:
           app.set(a("largeHeap"), "true")
           app.set(a("hardwareAccelerated"), "true")
 
+          cfg_full = "orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|screenLayout|locale|uiMode"
           for act in app.findall("activity"):
               act.set(a("supportsPictureInPicture"), "true")
               act.set(a("resizeableActivity"), "true")
               act.set(a("launchMode"), "singleTask")
-              cfg = act.get(a("configChanges")) or ""
-              parts = [x for x in cfg.split("|") if x]
-              for need in ["orientation", "keyboardHidden", "keyboard", "screenSize", "smallestScreenSize", "screenLayout", "locale", "uiMode"]:
-                  if need not in parts:
-                      parts.append(need)
-              act.set(a("configChanges"), "|".join(parts))
+              act.set(a("configChanges"), cfg_full)
 
+          # Register NativePlayerActivity (Media3 + FFmpeg)
+          if not any(x.get(a("name")) == ".NativePlayerActivity" for x in app.findall("activity")):
+              ET.SubElement(app, "activity", {
+                  a("name"): ".NativePlayerActivity",
+                  a("exported"): "false",
+                  a("supportsPictureInPicture"): "true",
+                  a("resizeableActivity"): "true",
+                  a("configChanges"): cfg_full,
+                  a("theme"): "@android:style/Theme.DeviceDefault.NoActionBar",
+              })
+
+          # Register Unified Foreground MediaPlaybackService
           svc_name = ".MainActivity$MediaPlaybackService"
           if not any(s.get(a("name")) == svc_name for s in app.findall("service")):
               ET.SubElement(app, "service", {
@@ -83,8 +116,8 @@ jobs:
                   a("foregroundServiceType"): "mediaPlayback",
               })
 
-          tree.write(path, encoding="utf-8", xml_declaration=True)
-          print("Patched AndroidManifest.xml successfully.")
+          tree.write(manifest_path, encoding="utf-8", xml_declaration=True)
+          print("Patched AndroidManifest.xml with NativePlayerActivity, PiP & Background Service.")
           PY
 
       - name: Build Debug APK
