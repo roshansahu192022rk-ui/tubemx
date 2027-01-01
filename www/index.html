@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <meta name="theme-color" content="#000000" />
-  <title>TubeMX Pro v12 — Apple TV &amp; YouTube Glass Edition</title>
+  <title>TubeMX Pro v13 — PiP, Background Play &amp; Apple Glass Edition</title>
   <style>
     /* =========================================================================
        1. DESIGN TOKENS & 4 THEMES (AMOLED BLACK DEFAULT, 100% OFFLINE)
@@ -436,6 +436,30 @@
     }
     body.fs #ambTop, body.fs #ambBottom { display: none !important; }
 
+    /* Native Picture-in-Picture (PiP) Pure Borderless Mode */
+    body.pip-mode .top-bar,
+    body.pip-mode .app-main,
+    body.pip-mode .bottom-nav,
+    body.pip-mode #miniPlayer,
+    body.pip-mode #ambTop,
+    body.pip-mode #ambBottom,
+    body.pip-mode #playerOverlay,
+    body.pip-mode .player-details,
+    body.pip-mode #sheetBg,
+    body.pip-mode #toast,
+    body.pip-mode #resetZoomPill,
+    body.pip-mode #unlockBtn,
+    body.pip-mode .v-hud,
+    body.pip-mode #centerOsd { display: none !important; }
+    body.pip-mode .player-modal {
+      display: flex !important; padding: 0 !important; overflow: hidden !important; background: #000 !important;
+    }
+    body.pip-mode #playerStage {
+      position: fixed !important; inset: 0 !important;
+      width: 100vw !important; height: 100vh !important;
+      aspect-ratio: auto !important; z-index: 9999 !important;
+    }
+
     .player-stage-wrap {
       position: relative; width: 100%; aspect-ratio: 16 / 9;
       background: #000; overflow: hidden; flex-shrink: 0; z-index: 95;
@@ -641,10 +665,18 @@
     .ov-time { font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; }
 
     #seekWrap { position: relative; height: 22px; display: flex; align-items: center; cursor: pointer; touch-action: none; }
-    .seek-track { position: relative; width: 100%; height: 3px; border-radius: 999px; background: rgba(255,255,255,0.30); }
+    .seek-track { position: relative; width: 100%; height: 3px; border-radius: 999px; background: rgba(255,255,255,0.28); }
     #seekWrap.dragging .seek-track { height: 5px; }
+    #seekBuf { position: absolute; inset: 0 auto 0 0; background: rgba(255,255,255,0.48); border-radius: 999px; width: 0%; }
     #seekProg { position: absolute; inset: 0 auto 0 0; background: var(--accent); border-radius: 999px; width: 0%; }
-    #seekThumb { position: absolute; top: 50%; left: 0%; width: 13px; height: 13px; border-radius: 50%; background: var(--accent); transform: translate(-50%, -50%); }
+    #seekThumb { position: absolute; top: 50%; left: 0%; width: 13px; height: 13px; border-radius: 50%; background: var(--accent); transform: translate(-50%, -50%); box-shadow: 0 0 8px rgba(255,0,51,0.6); }
+    #seekWrap.dragging #seekThumb { transform: translate(-50%, -50%) scale(1.32); }
+    #seekTip {
+      position: absolute; top: -30px; left: 0%; transform: translateX(-50%);
+      padding: 3px 9px; border-radius: 8px; background: rgba(12,12,16,0.92);
+      border: 1px solid rgba(255,255,255,0.22); color: #fff; font-size: 11px;
+      font-weight: 800; font-variant-numeric: tabular-nums; display: none; pointer-events: none;
+    }
 
     /* YouTube Embed Container */
     #ytBox { position: absolute; inset: 0; z-index: 80; background: #000; }
@@ -975,7 +1007,7 @@
       <input id="csSearchInput" type="text" placeholder="Search settings..." oninput="renderCloudSettings()" />
     </div>
     <div id="csList" class="cs-list"></div>
-    <div class="cs-footer">v12.0 • TubeMX Pro • Apple TV &amp; YouTube Glass Edition</div>
+    <div class="cs-footer">v13.0 • TubeMX Pro • PiP, Background Play &amp; Apple Glass</div>
   </div>
 
   <!-- =========================================================================
@@ -1046,6 +1078,9 @@
             <button id="ovFavBtn" class="ov-btn" onclick="toggleFavCurrent()" title="Like">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>
             </button>
+            <button id="ovPipBtn" class="ov-btn" onclick="triggerPiPMode()" title="Picture-in-Picture (PiP)">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><rect x="2" y="4" width="20" height="16" rx="2"/><rect x="11" y="11" width="9" height="7" rx="1.5" fill="currentColor"/></svg>
+            </button>
             <button id="ovCastBtn" class="ov-btn" onclick="openSheet('cast')" title="Cast to TV">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M2 16.1A5 5 0 0 1 5.9 20M2 12.05A9 9 0 0 1 9.95 20M2 8V6a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-6"/><line x1="2" y1="20" x2="2.01" y2="20"/></svg>
             </button>
@@ -1078,7 +1113,9 @@
             </div>
           </div>
           <div id="seekWrap">
+            <div id="seekTip">0:00</div>
             <div class="seek-track">
+              <div id="seekBuf"></div>
               <div id="seekProg"></div>
               <div id="seekThumb"></div>
             </div>
@@ -1100,9 +1137,13 @@
       </div>
       <div class="p-actions no-sb">
         <button id="pLikeChip" class="p-chip" onclick="toggleFavCurrent()">♥ Like</button>
+        <button id="pPipChip" class="p-chip" onclick="triggerPiPMode()">⧉ PiP Mode</button>
+        <button id="pBgChip" class="p-chip" onclick="toggleBgPlay()">🎧 Bg Play</button>
+        <button id="pLoopChip" class="p-chip" onclick="cycleLoopMode()">🔁 Loop: Off</button>
+        <button id="pSleepChip" class="p-chip" onclick="openSheet('sleep')">🌙 Sleep</button>
         <button id="pWlChip" class="p-chip" onclick="toggleWatchLaterCurrent()">⏱ Watch Later</button>
         <button class="p-chip" onclick="openSheet('enhance')">✨ Apple &amp; MX Colors</button>
-        <button id="pDlgChip" class="p-chip" onclick="toggleDialogue()">🎙 Enhance Dialogue</button>
+        <button id="pDlgChip" class="p-chip" onclick="toggleDialogue()">🎙 Dialogue</button>
         <button class="p-chip" onclick="openSheet('eq')">🎚 Hi-Res EQ</button>
         <button class="p-chip" onclick="openSheet('zoom')">🔍 Fit &amp; Zoom</button>
         <button class="p-chip" onclick="openSheet('cast')">📺 Cast TV</button>
@@ -1228,10 +1269,11 @@
       filesCat: 'all',
       theme: safeGet('tmx12_theme', 'amoled'),
       profile: safeGet('tmx12_profile', { name: 'TubeMX User', sub: 'Apple TV & YouTube Glass Hub', avatar: '' }),
-      prefs: safeGet('tmx12_prefs', {
+      prefs: Object.assign({
         skipSec: 10, autoNext: true, autoFs: false, touchGuard: true, ambient: true,
-        enhanceDialogue: false, reduceLoud: false, pipedApi: ''
-      }),
+        enhanceDialogue: false, reduceLoud: false, pipedApi: '',
+        bgPlay: true, autoPip: true, loopMode: 'off'
+      }, safeGet('tmx12_prefs', {})),
       favs: safeGet('tmx12_favs', []),
       watchLater: safeGet('tmx12_wl', []),
       history: safeGet('tmx12_hist', []),
@@ -1257,7 +1299,8 @@
     let eqGains = [0, 0, 0, 0, 0], eqPresetId = 'flat';
     let audioOnly = false, isLocked = false, unlockTaps = 0, unlockTimer = null;
     let controlsVis = true, hideTimer = null, isSeeking = false, isCssFs = false;
-    let demoRaf = null, demoSimMode = false, lastResumeSave = 0;
+    let demoRaf = null, demoSimMode = false, lastResumeSave = 0, lastNativeSync = 0;
+    let sleepTimerId = null, sleepEndTime = 0, sleepAtTrackEnd = false, inPipMode = false;
 
     // Lazy CORS-Safe Web Audio (Apple TV Dialogue + Reduce Loud Sounds + 5-Band EQ + 200% Boost)
     let audioCtx = null, audioBound = false, eqNodes = [], dialogueNode = null, lowCutNode = null, compNode = null, gainNode = null;
@@ -1576,7 +1619,7 @@
        7. CLOUDSTREAM-STYLE SETTINGS SCREEN
     ========================================================================= */
     const CS_ROWS = [
-      { id:'general', title:'General', sub:'Skip duration, Auto-play next, Dual Ambient Glow toggle', icon:'<path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/>' },
+      { id:'general', title:'General', sub:'Background Play, Auto PiP, Skip duration, Auto-play next, Dual Ambient', icon:'<path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/>' },
       { id:'player-main', title:'Player (Apple TV & MX)', sub:'20 Calibrated Color modes, Enhance Dialogue, Reduce Loud Sounds, EQ', icon:'<polygon points="5 3 19 12 5 21 5 3"/>' },
       { id:'layout', title:'Layout', sub:'Theme (AMOLED, Dark, Light, System), Dual Ambient Mode', icon:'<rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/>' },
       { id:'backup', title:'Updates and Backup', sub:'Export / Import JSON backup of History, Likes, Repos & Prefs', icon:'<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>' },
@@ -1761,7 +1804,11 @@
         document.getElementById('audioHiResPill').textContent = hiRes ? `${curItem.format} • LOSSLESS HI-RES` : `${curItem.format || 'AUDIO'} • AUDIO ONLY`;
         document.getElementById('audioTitle').textContent = curItem.title;
       }
-      if (notify) toast(audioOnly ? 'Song Mode (Audio Only — Video Hidden)' : 'Video Mode');
+      if (hasBridge() && typeof window.AndroidBridge.setKeepScreenOn === 'function') {
+        try { window.AndroidBridge.setKeepScreenOn(!audioOnly && !video.paused); } catch (e) {}
+      }
+      syncNativePlayback(true);
+      if (notify) toast(audioOnly ? 'Song Mode (Background Audio Ready)' : 'Video Mode');
     }
 
     function updatePlayerUI() {
@@ -1785,7 +1832,12 @@
       document.getElementById('pLikeChip').classList.toggle('active', fav);
       document.getElementById('pWlChip').classList.toggle('active', wl);
       document.getElementById('pDlgChip').classList.toggle('active', !!state.prefs.enhanceDialogue);
+      document.getElementById('pBgChip').classList.toggle('active', !!state.prefs.bgPlay);
+      document.getElementById('pBgChip').textContent = state.prefs.bgPlay ? '🎧 Bg Play: ON' : '🎧 Bg Play: OFF';
+      updateLoopChipUI();
+      updateSleepChipUI();
       document.getElementById('ytmToggle').style.display = (curItem.source === 'yt' || curItem.type === 'audio') ? 'none' : 'inline-flex';
+      syncNativePlayback(true);
 
       const up = document.getElementById('playerUpNext');
       up.innerHTML = state.items.filter(x => x.id !== curItem.id).slice(0, 10).map(renderCardHtml).join('');
@@ -1817,8 +1869,11 @@
       video.pause(); video.removeAttribute('src'); video.srcObject = null;
       curItem = null;
       document.getElementById('miniPlayer').classList.remove('show');
-      if (hasBridge() && typeof window.AndroidBridge.setKeepScreenOn === 'function') {
-        try { window.AndroidBridge.setKeepScreenOn(false); } catch (e) {}
+      if (hasBridge()) {
+        try {
+          if (typeof window.AndroidBridge.setKeepScreenOn === 'function') window.AndroidBridge.setKeepScreenOn(false);
+          if (typeof window.AndroidBridge.stopBackgroundPlayback === 'function') window.AndroidBridge.stopBackgroundPlayback();
+        } catch (e) {}
       }
     }
 
@@ -1829,11 +1884,216 @@
       scheduleHide();
     }
 
-    function playNext() {
-      if (!curItem || state.items.length < 2) return;
+    function playNext(fromEnded = false) {
+      if (!curItem) return;
+      if (fromEnded && sleepAtTrackEnd) {
+        sleepAtTrackEnd = false;
+        updateSleepChipUI();
+        video.pause();
+        toast('Sleep Timer: Paused at end of track');
+        return;
+      }
+      if (fromEnded && state.prefs.loopMode === 'one') {
+        video.currentTime = 0;
+        video.play().catch(() => {});
+        return;
+      }
+      if (state.items.length < 2) {
+        if (fromEnded && state.prefs.loopMode === 'all') { video.currentTime = 0; video.play().catch(() => {}); }
+        return;
+      }
       const idx = state.items.findIndex(x => x.id === curItem.id);
+      if (state.prefs.loopMode === 'shuffle') {
+        let rnd = idx;
+        for (let tries = 0; tries < 6 && rnd === idx; tries++) rnd = Math.floor(Math.random() * state.items.length);
+        playById(state.items[rnd].id);
+        return;
+      }
+      if (fromEnded && state.prefs.loopMode === 'off' && !state.prefs.autoNext) return;
       playById(state.items[(idx + 1) % state.items.length].id);
     }
+
+    /* =========================================================================
+       8B. NATIVE PiP, BACKGROUND PLAY, MEDIA SESSION, SLEEP TIMER & LOOP ENGINE
+    ========================================================================= */
+    function syncNativePlayback(force = false) {
+      if (!curItem) return;
+      if (!force && Date.now() - lastNativeSync < 4000) return;
+      lastNativeSync = Date.now();
+      const playing = !video.paused && !video.ended;
+      const subText = (curItem.folder || 'TubeMX Pro') + (audioOnly ? ' • Song Mode' : '');
+      const dur = isFinite(video.duration) ? video.duration : 0;
+      const pos = isFinite(video.currentTime) ? video.currentTime : 0;
+
+      if (hasBridge() && typeof window.AndroidBridge.updatePlaybackState === 'function') {
+        try {
+          window.AndroidBridge.updatePlaybackState(
+            curItem.title || 'TubeMX Pro',
+            subText,
+            curItem.thumb || '',
+            playing,
+            audioOnly,
+            dur,
+            pos,
+            video.videoWidth || 16,
+            video.videoHeight || 9,
+            !!state.prefs.bgPlay,
+            !!state.prefs.autoPip
+          );
+        } catch (e) {}
+      }
+
+      // Web MediaSession API fallback for Chrome / Desktop browsers
+      try {
+        if ('mediaSession' in navigator) {
+          navigator.mediaSession.metadata = new MediaMetadata({
+            title: curItem.title || 'TubeMX Pro',
+            artist: subText,
+            album: 'TubeMX Pro',
+            artwork: curItem.thumb ? [{ src: curItem.thumb, sizes: '360x202', type: 'image/jpeg' }] : []
+          });
+          navigator.mediaSession.playbackState = playing ? 'playing' : 'paused';
+          navigator.mediaSession.setActionHandler('play', () => { video.play().catch(() => {}); });
+          navigator.mediaSession.setActionHandler('pause', () => { video.pause(); });
+          navigator.mediaSession.setActionHandler('previoustrack', () => playPrev());
+          navigator.mediaSession.setActionHandler('nexttrack', () => playNext(false));
+          navigator.mediaSession.setActionHandler('seekto', d => {
+            if (d && typeof d.seekTime === 'number' && isFinite(video.duration)) video.currentTime = d.seekTime;
+          });
+        }
+      } catch (e) {}
+    }
+
+    async function triggerPiPMode() {
+      if (!curItem) { toast('Play a video first'); return; }
+      if (audioOnly) {
+        if (hasBridge() && typeof window.AndroidBridge.enterPiP === 'function') {
+          syncNativePlayback(true);
+          window.AndroidBridge.enterPiP();
+          toast('Background Audio Playing');
+        } else {
+          toast('Song Mode plays in Background Audio');
+        }
+        return;
+      }
+      // 1. Native Android PiP inside APK
+      if (hasBridge() && typeof window.AndroidBridge.enterPiP === 'function') {
+        try {
+          syncNativePlayback(true);
+          window.AndroidBridge.enterPiP();
+          return;
+        } catch (e) {}
+      }
+      // 2. Standard Browser Picture-in-Picture Fallback
+      try {
+        if (document.pictureInPictureEnabled && !video.disablePictureInPicture && video.readyState >= 2) {
+          if (document.pictureInPictureElement) await document.exitPictureInPicture();
+          else await video.requestPictureInPicture();
+          return;
+        }
+      } catch (e) {}
+      toast('Picture-in-Picture is supported inside the Android APK or Chrome');
+    }
+
+    window.onPipModeChanged = function (isPip) {
+      inPipMode = !!isPip;
+      document.body.classList.toggle('pip-mode', inPipMode);
+      if (inPipMode) {
+        closeSheet();
+        controlsVis = false;
+        playerOverlay.classList.add('hidden-ui');
+      } else {
+        scheduleHide();
+      }
+    };
+
+    window.onNativeMediaCommand = function (cmd) {
+      if (cmd === 'play') { if (video.paused) togglePlay(); }
+      else if (cmd === 'pause') { if (!video.paused) video.pause(); }
+      else if (cmd === 'toggle') { togglePlay(); }
+      else if (cmd === 'next') { playNext(false); }
+      else if (cmd === 'prev') { playPrev(); }
+      else if (cmd === 'stop') { closeMiniPlayer(); if (playerModal.classList.contains('open')) minimizePlayer(); }
+    };
+
+    window.onNativeMediaSeek = function (sec) {
+      if (typeof sec === 'number' && isFinite(video.duration)) {
+        video.currentTime = Math.max(0, Math.min(video.duration, sec));
+        syncNativePlayback(true);
+      }
+    };
+
+    function toggleBgPlay() {
+      state.prefs.bgPlay = !state.prefs.bgPlay;
+      safeSet('tmx12_prefs', state.prefs);
+      updatePlayerUI();
+      if (!state.prefs.bgPlay && hasBridge() && typeof window.AndroidBridge.stopBackgroundPlayback === 'function') {
+        try { window.AndroidBridge.stopBackgroundPlayback(); } catch (e) {}
+      } else {
+        syncNativePlayback(true);
+      }
+      toast('Background Play: ' + (state.prefs.bgPlay ? 'ON (Screen-Off & Audio)' : 'OFF'));
+    }
+
+    function cycleLoopMode() {
+      const order = ['off', 'one', 'all', 'shuffle'];
+      state.prefs.loopMode = order[(order.indexOf(state.prefs.loopMode || 'off') + 1) % order.length];
+      safeSet('tmx12_prefs', state.prefs);
+      updateLoopChipUI();
+      const names = { off:'Off', one:'Repeat One', all:'Repeat All', shuffle:'Shuffle' };
+      toast('Loop / Order: ' + names[state.prefs.loopMode]);
+    }
+
+    function updateLoopChipUI() {
+      const el = document.getElementById('pLoopChip');
+      if (!el) return;
+      const m = state.prefs.loopMode || 'off';
+      const labels = { off:'🔁 Loop: Off', one:'🔂 Repeat 1', all:'🔁 Repeat All', shuffle:'🔀 Shuffle' };
+      el.textContent = labels[m] || '🔁 Loop: Off';
+      el.classList.toggle('active', m !== 'off');
+    }
+
+    function setSleepTimer(minutes) {
+      clearTimeout(sleepTimerId);
+      sleepTimerId = null;
+      sleepEndTime = 0;
+      sleepAtTrackEnd = false;
+
+      if (minutes === 'end') {
+        sleepAtTrackEnd = true;
+        updateSleepChipUI();
+        toast('Sleep Timer: Pause at end of current track');
+        return;
+      }
+      if (minutes > 0) {
+        sleepEndTime = Date.now() + minutes * 60000;
+        sleepTimerId = setTimeout(() => {
+          sleepTimerId = null; sleepEndTime = 0;
+          video.pause();
+          updateSleepChipUI();
+          toast('Sleep Timer ended — Playback paused');
+        }, minutes * 60000);
+        toast(`Sleep Timer set for ${minutes} min`);
+      } else {
+        toast('Sleep Timer Off');
+      }
+      updateSleepChipUI();
+    }
+
+    function updateSleepChipUI() {
+      const el = document.getElementById('pSleepChip');
+      if (!el) return;
+      if (sleepAtTrackEnd) { el.textContent = '🌙 End of Track'; el.classList.add('active'); return; }
+      if (sleepEndTime > Date.now()) {
+        const mins = Math.max(1, Math.ceil((sleepEndTime - Date.now()) / 60000));
+        el.textContent = `🌙 ${mins}m left`;
+        el.classList.add('active');
+        return;
+      }
+      el.textContent = '🌙 Sleep';
+      el.classList.remove('active');
+    }
+    setInterval(() => { if (sleepEndTime > 0) updateSleepChipUI(); }, 20000);
     function playPrev() {
       if (video.currentTime > 3) { video.currentTime = 0; return; }
       if (!curItem || state.items.length < 2) return;
@@ -2422,7 +2682,7 @@
       const body = document.getElementById('sheetBody');
       const back = document.getElementById('sheetBack');
       bg.classList.add('open');
-      const subViews = ['quality','enhance','speed','eq','subtitles','zoom'];
+      const subViews = ['quality','enhance','speed','eq','subtitles','zoom','sleep'];
       back.classList.toggle('hidden', !subViews.includes(view));
 
       if (view === 'card-menu' && payload) {
@@ -2444,6 +2704,9 @@
           <button class="s-row" onclick="openSheet('speed')"><span class="s-row-l">⚡ Playback Speed</span><span class="s-row-r">${speed}x ›</span></button>
           <button class="s-row" onclick="openSheet('subtitles')"><span class="s-row-l">💬 Subtitles (.vtt / .srt)</span><span class="s-row-r">Load ›</span></button>
           <button class="s-row" onclick="openSheet('zoom')"><span class="s-row-l">🔍 Screen Fit, Zoom &amp; Gestures</span><span class="s-row-r">${zoomPct}% ›</span></button>
+          <button class="s-row" onclick="openSheet('sleep')"><span class="s-row-l">🌙 Sleep Timer</span><span class="s-row-r">${sleepAtTrackEnd ? 'End of track' : (sleepEndTime > Date.now() ? Math.ceil((sleepEndTime - Date.now())/60000)+'m' : 'Off')} ›</span></button>
+          <button class="s-row" onclick="toggleBgPlay();openSheet('player-main')"><span class="s-row-l">🎧 Background Play (Screen-Off)</span><span class="s-row-r" style="color:var(--accent);font-weight:700">${state.prefs.bgPlay?'ON':'OFF'}</span></button>
+          <button class="s-row" onclick="state.prefs.autoPip=!state.prefs.autoPip;safeSet('tmx12_prefs',state.prefs);syncNativePlayback(true);openSheet('player-main')"><span class="s-row-l">⧉ Auto Picture-in-Picture (PiP)</span><span class="s-row-r" style="color:var(--accent);font-weight:700">${state.prefs.autoPip?'ON':'OFF'}</span></button>
         `;
       } else if (view === 'quality') {
         title.textContent = 'Quality & Clarity';
@@ -2516,6 +2779,21 @@
             </div>
             ${state.repos.map((r, i) => `<div class="s-row"><span class="s-row-l" style="font-size:13px">${esc(r.name)}</span><button style="color:var(--accent);font-size:12px;font-weight:700" onclick="state.repos.splice(${i},1);safeSet('tmx12_repos',state.repos);openSheet('extensions')">Remove</button></div>`).join('')}
           </div>`;
+      } else if (view === 'sleep') {
+        title.textContent = 'Sleep Timer';
+        body.innerHTML = `
+          <div class="s-pad">
+            <div style="font-size:13px;color:var(--text-dim)">Automatically pauses video &amp; background audio after the selected time.</div>
+            <div class="s-grid">
+              <button class="s-chip ${!sleepTimerId && !sleepAtTrackEnd?'active':''}" onclick="setSleepTimer(0);closeSheet()">Off</button>
+              <button class="s-chip" onclick="setSleepTimer(10);closeSheet()">10 min</button>
+              <button class="s-chip" onclick="setSleepTimer(15);closeSheet()">15 min</button>
+              <button class="s-chip" onclick="setSleepTimer(30);closeSheet()">30 min</button>
+              <button class="s-chip" onclick="setSleepTimer(45);closeSheet()">45 min</button>
+              <button class="s-chip" onclick="setSleepTimer(60);closeSheet()">60 min</button>
+            </div>
+            <button class="glass-btn ${sleepAtTrackEnd?'accent':''}" onclick="setSleepTimer('end');closeSheet()">Pause at End of Current Track</button>
+          </div>`;
       } else if (view === 'general') {
         title.textContent = 'General Settings';
         body.innerHTML = `
@@ -2523,6 +2801,8 @@
             <div style="font-size:13px;color:var(--text-dim)">Double-Tap Skip Duration</div>
             <div class="s-grid" style="grid-template-columns:repeat(5,1fr)">${[5,10,15,30,60].map(s => `<button class="s-chip ${state.prefs.skipSec===s?'active':''}" onclick="state.prefs.skipSec=${s};safeSet('tmx12_prefs',state.prefs);openSheet('general')">${s}s</button>`).join('')}</div>
             <button class="s-row" onclick="state.prefs.autoNext=!state.prefs.autoNext;safeSet('tmx12_prefs',state.prefs);openSheet('general')"><span class="s-row-l">Auto-Play Next</span><span class="s-row-r">${state.prefs.autoNext?'ON':'OFF'}</span></button>
+            <button class="s-row" onclick="toggleBgPlay();openSheet('general')"><span class="s-row-l">Background Play (Audio &amp; Screen-Off)</span><span class="s-row-r" style="color:var(--accent);font-weight:700">${state.prefs.bgPlay?'ON':'OFF'}</span></button>
+            <button class="s-row" onclick="state.prefs.autoPip=!state.prefs.autoPip;safeSet('tmx12_prefs',state.prefs);syncNativePlayback(true);openSheet('general')"><span class="s-row-l">Auto Picture-in-Picture on Home</span><span class="s-row-r" style="color:var(--accent);font-weight:700">${state.prefs.autoPip?'ON':'OFF'}</span></button>
             <button class="s-row" onclick="state.prefs.ambient=!state.prefs.ambient;safeSet('tmx12_prefs',state.prefs);openSheet('general')"><span class="s-row-l">Dual Ambient Mode (Top + Bottom)</span><span class="s-row-r">${state.prefs.ambient?'ON':'OFF'}</span></button>
           </div>`;
       } else if (view === 'layout') {
@@ -2589,6 +2869,7 @@
     ========================================================================= */
     function initSeekbar() {
       const wrap = document.getElementById('seekWrap');
+      const tip = document.getElementById('seekTip');
       let pending = 0;
       const calc = x => {
         if (!video.duration || !isFinite(video.duration)) return;
@@ -2598,11 +2879,15 @@
         document.getElementById('seekProg').style.width = (p * 100) + '%';
         document.getElementById('seekThumb').style.left = (p * 100) + '%';
         document.getElementById('curTime').textContent = fmtTime(pending);
+        if (tip) {
+          tip.textContent = fmtTime(pending);
+          tip.style.left = Math.max(8, Math.min(92, p * 100)) + '%';
+        }
       };
-      wrap.addEventListener('pointerdown', e => { e.stopPropagation(); isSeeking = true; wrap.classList.add('dragging'); try { wrap.setPointerCapture(e.pointerId); } catch (err) {} calc(e.clientX); });
+      wrap.addEventListener('pointerdown', e => { e.stopPropagation(); isSeeking = true; wrap.classList.add('dragging'); if (tip) tip.style.display = 'block'; try { wrap.setPointerCapture(e.pointerId); } catch (err) {} calc(e.clientX); });
       wrap.addEventListener('pointermove', e => { if (isSeeking) calc(e.clientX); });
-      wrap.addEventListener('pointerup', () => { if (!isSeeking) return; if (video.duration && isFinite(video.duration)) video.currentTime = pending; isSeeking = false; wrap.classList.remove('dragging'); scheduleHide(); });
-      wrap.addEventListener('pointercancel', () => { isSeeking = false; wrap.classList.remove('dragging'); });
+      wrap.addEventListener('pointerup', () => { if (!isSeeking) return; if (video.duration && isFinite(video.duration)) video.currentTime = pending; isSeeking = false; wrap.classList.remove('dragging'); if (tip) tip.style.display = 'none'; syncNativePlayback(true); scheduleHide(); });
+      wrap.addEventListener('pointercancel', () => { isSeeking = false; wrap.classList.remove('dragging'); if (tip) tip.style.display = 'none'; });
     }
 
     function flashOsd(msg) {
@@ -2697,8 +2982,9 @@
         document.getElementById('miniPlayIcon').innerHTML = p;
         document.getElementById('audioBars').classList.remove('paused');
         if (hasBridge() && typeof window.AndroidBridge.setKeepScreenOn === 'function') {
-          try { window.AndroidBridge.setKeepScreenOn(true); } catch (e) {}
+          try { window.AndroidBridge.setKeepScreenOn(!audioOnly); } catch (e) {}
         }
+        syncNativePlayback(true);
         scheduleHide();
       });
       video.addEventListener('pause', () => {
@@ -2711,6 +2997,7 @@
         if (hasBridge() && typeof window.AndroidBridge.setKeepScreenOn === 'function') {
           try { window.AndroidBridge.setKeepScreenOn(false); } catch (e) {}
         }
+        syncNativePlayback(true);
       });
       video.addEventListener('loadedmetadata', () => {
         document.getElementById('durTime').textContent = isFinite(video.duration) ? fmtTime(video.duration) : 'LIVE';
@@ -2728,16 +3015,23 @@
           video.currentTime = state.resumeTime[curItem.id];
           toast('Resumed from ' + fmtTime(video.currentTime));
         }
+        syncNativePlayback(true);
       });
       video.addEventListener('timeupdate', () => {
         saveResumeNow(false);
+        syncNativePlayback(false);
         if (isSeeking || !video.duration || !isFinite(video.duration)) return;
         const pct = (video.currentTime / video.duration) * 100;
         document.getElementById('seekProg').style.width = pct + '%';
         document.getElementById('seekThumb').style.left = pct + '%';
         document.getElementById('curTime').textContent = fmtTime(video.currentTime);
+        if (video.buffered && video.buffered.length) {
+          const bPct = Math.min(100, (video.buffered.end(video.buffered.length - 1) / video.duration) * 100);
+          const bEl = document.getElementById('seekBuf');
+          if (bEl) bEl.style.width = bPct + '%';
+        }
       });
-      video.addEventListener('ended', () => { saveResumeNow(true); if (state.prefs.autoNext) playNext(); });
+      video.addEventListener('ended', () => { saveResumeNow(true); syncNativePlayback(true); playNext(true); });
       video.addEventListener('error', () => {
         if (video.getAttribute('src')) toast('Format/codec unsupported in WebView — tap ⋮ > Open in External Player');
       });
