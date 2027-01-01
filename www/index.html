@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <meta name="theme-color" content="#000000" />
-  <title>TubeMX Pro v13 — PiP, Background Play &amp; Apple Glass Edition</title>
+  <title>TubeMX Pro v14 — Hybrid Media3 + FFmpeg Glass Edition</title>
   <style>
     /* =========================================================================
        1. DESIGN TOKENS & 4 THEMES (AMOLED BLACK DEFAULT, 100% OFFLINE)
@@ -1007,7 +1007,7 @@
       <input id="csSearchInput" type="text" placeholder="Search settings..." oninput="renderCloudSettings()" />
     </div>
     <div id="csList" class="cs-list"></div>
-    <div class="cs-footer">v13.0 • TubeMX Pro • PiP, Background Play &amp; Apple Glass</div>
+    <div class="cs-footer">v14.0 • TubeMX Pro • Hybrid Media3 ExoPlayer + FFmpeg Engine</div>
   </div>
 
   <!-- =========================================================================
@@ -1272,7 +1272,7 @@
       prefs: Object.assign({
         skipSec: 10, autoNext: true, autoFs: false, touchGuard: true, ambient: true,
         enhanceDialogue: false, reduceLoud: false, pipedApi: '',
-        bgPlay: true, autoPip: true, loopMode: 'off'
+        bgPlay: true, autoPip: true, loopMode: 'off', useNativeMedia3: true, preferFfmpeg: false
       }, safeGet('tmx12_prefs', {})),
       favs: safeGet('tmx12_favs', []),
       watchLater: safeGet('tmx12_wl', []),
@@ -1524,6 +1524,7 @@
             id: stableId,
             title: rawName.replace(/\.[^/.]+$/, ''),
             url: it.url,
+            contentUri: it.contentUri || '',
             source: 'local',
             isBlob: false,
             type: it.type === 'audio' ? 'audio' : 'video',
@@ -1751,12 +1752,67 @@
       playerStage.appendChild(box);
     }
 
-    function playById(id) {
+    function hasNativeMedia3() {
+      return hasBridge() && typeof window.AndroidBridge.openNativePlayer === 'function';
+    }
+
+    function launchNativeMedia3(it) {
+      if (!it || !hasNativeMedia3()) return false;
+      const playUrl = it.contentUri || it.url || '';
+      if (!playUrl || playUrl.startsWith('blob:')) return false;
+      curItem = it;
+      state.history = [it.id, ...state.history.filter(x => x !== it.id)].slice(0, 40);
+      safeSet('tmx12_hist', state.history);
+      try {
+        window.AndroidBridge.openNativePlayer(
+          it.id,
+          playUrl,
+          it.title || 'TubeMX Pro',
+          (it.folder || 'Local') + ' • ' + (it.format || 'MEDIA'),
+          it.thumb || '',
+          it.type === 'audio',
+          state.resumeTime[it.id] || 0,
+          state.prefs.skipSec || 10,
+          !!state.prefs.bgPlay,
+          !!state.prefs.autoPip,
+          !!state.prefs.preferFfmpeg
+        );
+        return true;
+      } catch (e) { return false; }
+    }
+
+    window.onNativePlayerResult = function (id, posSec, durSec, action) {
+      if (id && durSec > 0) {
+        const pct = Math.min(100, Math.round((posSec / durSec) * 100));
+        state.resumeTime[id] = (pct >= 96) ? 0 : Math.floor(posSec);
+        state.progress[id] = pct;
+        safeSet('tmx12_resume', state.resumeTime);
+        safeSet('tmx12_prog', state.progress);
+      }
+      renderHome(); renderFiles(); renderYou();
+      if (action === 'next' && state.items.length > 1) {
+        const idx = state.items.findIndex(x => x.id === id);
+        if (idx >= 0) {
+          const nextIdx = state.prefs.loopMode === 'shuffle'
+            ? Math.floor(Math.random() * state.items.length)
+            : (idx + 1) % state.items.length;
+          playById(state.items[nextIdx].id);
+        }
+      } else if (action === 'prev' && state.items.length > 1) {
+        const idx = state.items.findIndex(x => x.id === id);
+        if (idx >= 0) playById(state.items[(idx - 1 + state.items.length) % state.items.length].id);
+      }
+    };
+
+    function playById(id, forceWeb = false) {
       const it = state.items.find(x => x.id === id);
       if (!it) return;
       saveResumeNow(true);
       removeYtEmbed();
       if (it.source === 'yt') { playYouTubeItem(it); return; }
+      if (!forceWeb && it.source !== 'demo' && state.prefs.useNativeMedia3 && hasNativeMedia3()) {
+        if (launchNativeMedia3(it)) return;
+      }
 
       curItem = it;
       stopDemoLoop();
@@ -2689,7 +2745,8 @@
         title.textContent = payload.title;
         const isFav = state.favs.includes(payload.id), isWl = state.watchLater.includes(payload.id);
         body.innerHTML = `
-          <button class="s-row" onclick="closeSheet();playById('${esc(payload.id)}')"><span class="s-row-l">▶ Play Now</span></button>
+          <button class="s-row" onclick="closeSheet();playById('${esc(payload.id)}')"><span class="s-row-l">⚡ Play in Media3 + FFmpeg</span></button>
+          <button class="s-row" onclick="closeSheet();playById('${esc(payload.id)}', true)"><span class="s-row-l">▶ Play in Glass Web Player</span></button>
           <button class="s-row" onclick="toggleIdIn('wl','${esc(payload.id)}');closeSheet()"><span class="s-row-l">⏱ ${isWl?'Remove from':'Add to'} Watch Later</span></button>
           <button class="s-row" onclick="toggleIdIn('fav','${esc(payload.id)}');closeSheet()"><span class="s-row-l">♥ ${isFav?'Remove from':'Add to'} Favorites</span></button>
           ${hasBridge() && payload.url ? `<button class="s-row" onclick="window.AndroidBridge.openExternalPlayer('${esc(payload.url)}','${esc(payload.title)}');closeSheet()"><span class="s-row-l">↗ Open in External Player</span></button>` : ''}
@@ -2801,6 +2858,8 @@
             <div style="font-size:13px;color:var(--text-dim)">Double-Tap Skip Duration</div>
             <div class="s-grid" style="grid-template-columns:repeat(5,1fr)">${[5,10,15,30,60].map(s => `<button class="s-chip ${state.prefs.skipSec===s?'active':''}" onclick="state.prefs.skipSec=${s};safeSet('tmx12_prefs',state.prefs);openSheet('general')">${s}s</button>`).join('')}</div>
             <button class="s-row" onclick="state.prefs.autoNext=!state.prefs.autoNext;safeSet('tmx12_prefs',state.prefs);openSheet('general')"><span class="s-row-l">Auto-Play Next</span><span class="s-row-r">${state.prefs.autoNext?'ON':'OFF'}</span></button>
+            <button class="s-row" onclick="state.prefs.useNativeMedia3=!state.prefs.useNativeMedia3;safeSet('tmx12_prefs',state.prefs);toast('Native Media3 + FFmpeg: '+(state.prefs.useNativeMedia3?'ON':'OFF'));openSheet('general')"><span class="s-row-l">⚡ Native Media3 + FFmpeg Player</span><span class="s-row-r" style="color:var(--accent);font-weight:700">${state.prefs.useNativeMedia3?'ON':'OFF'}</span></button>
+            <button class="s-row" onclick="state.prefs.preferFfmpeg=!state.prefs.preferFfmpeg;safeSet('tmx12_prefs',state.prefs);toast('Decoder: '+(state.prefs.preferFfmpeg?'FFmpeg Prefer':'HW+ Auto FFmpeg'));openSheet('general')"><span class="s-row-l">🎛 Default Decoder Mode</span><span class="s-row-r">${state.prefs.preferFfmpeg?'FFmpeg Prefer':'HW+ Auto'}</span></button>
             <button class="s-row" onclick="toggleBgPlay();openSheet('general')"><span class="s-row-l">Background Play (Audio &amp; Screen-Off)</span><span class="s-row-r" style="color:var(--accent);font-weight:700">${state.prefs.bgPlay?'ON':'OFF'}</span></button>
             <button class="s-row" onclick="state.prefs.autoPip=!state.prefs.autoPip;safeSet('tmx12_prefs',state.prefs);syncNativePlayback(true);openSheet('general')"><span class="s-row-l">Auto Picture-in-Picture on Home</span><span class="s-row-r" style="color:var(--accent);font-weight:700">${state.prefs.autoPip?'ON':'OFF'}</span></button>
             <button class="s-row" onclick="state.prefs.ambient=!state.prefs.ambient;safeSet('tmx12_prefs',state.prefs);openSheet('general')"><span class="s-row-l">Dual Ambient Mode (Top + Bottom)</span><span class="s-row-r">${state.prefs.ambient?'ON':'OFF'}</span></button>
