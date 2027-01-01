@@ -78,10 +78,19 @@ jobs:
               with open("android/variables.gradle", "w", encoding="utf-8") as vf:
                   vf.write(vtxt)
 
-          # 3. Patch android/app/build.gradle (Java 17 + Desugaring + Media3 + FFmpeg + Release Signing)
+          # 3. Patch android/app/build.gradle (Java 17 + Desugaring + Media3 + FFmpeg + Safe Release Signing)
           gradle_path = "android/app/build.gradle"
           with open(gradle_path, "r", encoding="utf-8") as f:
               g = f.read()
+
+          # Attach signingConfig ONLY inside buildTypes -> release (before inserting signingConfigs block!)
+          if "signingConfig signingConfigs.release" not in g:
+              g = re.sub(
+                  r"(buildTypes\s*\{\s*release\s*\{)",
+                  r"\1\n            if (signingConfigs.release.storeFile != null) { signingConfig signingConfigs.release }",
+                  g,
+                  count=1
+              )
 
           compile_opts = """
               compileOptions {
@@ -91,8 +100,9 @@ jobs:
               }
               signingConfigs {
                   release {
-                      if (System.getenv("KEYSTORE_PATH") != null && new File(System.getenv("KEYSTORE_PATH")).exists()) {
-                          storeFile file(System.getenv("KEYSTORE_PATH"))
+                      def ks = System.getenv("KEYSTORE_PATH")
+                      if (ks != null && new File(ks).exists()) {
+                          storeFile file(ks)
                           storePassword System.getenv("KEYSTORE_PASSWORD")
                           keyAlias System.getenv("KEY_ALIAS")
                           keyPassword System.getenv("KEY_PASSWORD")
@@ -104,9 +114,6 @@ jobs:
               a_idx = g.find("android {")
               assert a_idx != -1, "android { block not found"
               g = g[:a_idx + len("android {")] + compile_opts + g[a_idx + len("android {"):]
-
-          if "signingConfig signingConfigs.release" not in g:
-              g = g.replace("release {", "release {\n            signingConfig signingConfigs.release", 1)
 
           ff_line = f"    implementation 'org.jellyfin.media3:media3-ffmpeg-decoder:{ff_ver}'\n" if ff_ver else ""
           media3_deps = (
@@ -219,9 +226,9 @@ jobs:
               make_png(sz, f"{res_dir}/{folder}/ic_launcher.png", False)
               make_png(sz, f"{res_dir}/{folder}/ic_launcher_round.png", True)
           make_png(512, "cineglass-playstore-icon-512.png", False)
-          print("Generated custom CineGlass Pro Adaptive + PNG icons (including 512x512 Play Store icon).")
+          print("Generated custom CineGlass Pro icons.")
 
-          # 5. Network Security Config (Clean Play Store standard for Local Server + LAN/Emby)
+          # 5. Network Security Config (Local Server + Wi-Fi LAN/Emby)
           with open(f"{res_dir}/xml/network_security_config.xml", "w", encoding="utf-8") as f:
               f.write("""<?xml version="1.0" encoding="utf-8"?>
           <network-security-config>
@@ -310,20 +317,26 @@ jobs:
             cineglass-playstore-icon-512.png
 
       - name: Build Signed Play Store AAB (When Keystore Secrets Are Set)
-        if: ${{ secrets.KEYSTORE_BASE64 != '' }}
+        id: aab
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          echo "$KEYSTORE_BASE64" | base64 -d > "$GITHUB_WORKSPACE/release.jks"
-          export KEYSTORE_PATH="$GITHUB_WORKSPACE/release.jks"
-          cd android
-          ./gradlew bundleRelease
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$GITHUB_WORKSPACE/release.jks"
+            export KEYSTORE_PATH="$GITHUB_WORKSPACE/release.jks"
+            cd android
+            ./gradlew bundleRelease
+            echo "built=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Skipping signed AAB (Keystore secrets not configured yet)."
+            echo "built=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Upload Play Store Release AAB
-        if: ${{ secrets.KEYSTORE_BASE64 != '' }}
+        if: steps.aab.outputs.built == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: CineGlass-Pro-PlayStore-AAB
