@@ -62,6 +62,7 @@ import androidx.media3.common.text.CueGroup;
 import androidx.media3.datasource.DefaultDataSource;
 import androidx.media3.datasource.DefaultHttpDataSource;
 import androidx.media3.exoplayer.DefaultLoadControl;
+import androidx.media3.exoplayer.upstream.DefaultAllocator;
 import androidx.media3.exoplayer.DefaultRenderersFactory;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
@@ -500,6 +501,12 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    protected void onPause() {
+        super.onPause();
+        if (web != null) { web.onPause(); web.pauseTimers(); }
+    }
+
+    @Override
     protected void onDestroy() {
         if (activeMain == this) activeMain = null;
         super.onDestroy();
@@ -721,21 +728,27 @@ public class MainActivity extends Activity {
         public void ensureExoPlayer() {
             if (sharedPlayer != null) return;
 
+            // 4K 60fps Butter-Smooth Pipeline:
+            // - Hardware MediaCodec primary + Jellyfin FFmpeg fallback (no forced async override that stalls MediaTek VP9)
             DefaultRenderersFactory rf = new DefaultRenderersFactory(this)
-                    .forceEnableMediaCodecAsynchronousQueueing()
                     .setExtensionRendererMode(sharedPreferFfmpeg
                             ? DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER
                             : DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
                     .setEnableDecoderFallback(true);
 
+            // Fast, GC-free LoadControl tuned for 4K/8K high-bitrate local & LAN playback (32MB cap, 250ms instant start)
             DefaultLoadControl loadControl = new DefaultLoadControl.Builder()
-                    .setBufferDurationsMs(15000, 50000, 400, 1000)
-                    .setPrioritizeTimeOverSizeThresholds(true)
+                    .setAllocator(new DefaultAllocator(true, 65536))
+                    .setBufferDurationsMs(2500, 10000, 250, 500)
+                    .setTargetBufferBytes(32 * 1024 * 1024)
+                    .setPrioritizeTimeOverSizeThresholds(false)
                     .build();
 
             DefaultHttpDataSource.Factory httpFactory = new DefaultHttpDataSource.Factory()
                     .setAllowCrossProtocolRedirects(true)
-                    .setUserAgent("CineGlassPro/16.0 (Android)");
+                    .setConnectTimeoutMs(8000)
+                    .setReadTimeoutMs(8000)
+                    .setUserAgent("CineGlassPro/17.0 (Android)");
             DefaultDataSource.Factory dsFactory = new DefaultDataSource.Factory(this, httpFactory);
 
             AudioAttributes attrs = new AudioAttributes.Builder()
@@ -751,6 +764,8 @@ public class MainActivity extends Activity {
                     .setHandleAudioBecomingNoisy(true)
                     .build();
 
+            p.setVideoChangeFrameRateStrategy(C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_ONLY_IF_SEAMLESS);
+            p.setVideoScalingMode(C.VIDEO_SCALING_MODE_SCALE_TO_FIT);
             p.setPlaybackParameters(new PlaybackParameters(sharedSpeed));
             p.addListener(new Player.Listener() {
                 @Override
