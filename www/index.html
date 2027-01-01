@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <meta name="theme-color" content="#000000" />
-  <title>CineGlass Pro v16 — Open-Source 4K HDR &amp; Studio Music Player</title>
+  <title>CineGlass Pro v19 — 4K60 Media3, Apple Music Queue &amp; 8-Format Audio Studio</title>
   <style>
     /* =========================================================================
        1. DESIGN TOKENS & 4 THEMES (AMOLED BLACK DEFAULT, 100% OFFLINE)
@@ -1132,7 +1132,7 @@
       <input id="csSearchInput" type="text" placeholder="Search settings..." oninput="renderCloudSettings()" />
     </div>
     <div id="csList" class="cs-list"></div>
-    <div class="cs-footer">v16.0 • CineGlass Pro • Open-Source Media3 + FFmpeg + GLSL Engine</div>
+    <div class="cs-footer">v19.0 • CineGlass Pro • 4K60 Media3 + FFmpeg + 8-Format Audio Studio</div>
   </div>
 
   <!-- =========================================================================
@@ -1550,10 +1550,11 @@
         : `<div style="padding:36px 16px;text-align:center;color:var(--text-dim);font-size:14px">No media here. Paste a link above, open 🌐 Browser, or tap <strong>+</strong> to add files.</div>`;
     }
 
-    const FX_LABELS = ['Lossless Direct', 'Spatial 3D Surround', 'Theater Digital', 'Dialogue Boost', 'Deep Bass Studio'];
+    const FX_LABELS = ['Auto Smart Audio', 'Hi-Res Lossless', 'Dolby Atmos 3D', 'Dolby Digital Theater', 'AAC Studio Enhancer', 'Opus / MP3 Clarity', 'Dialogue Clarity', 'Deep Bass Studio'];
+    const FX_TAGS = ['AUTO', 'FLAC • ALAC • WAV', 'ATMOS 360°', 'AC3 • E-AC3 • DTS', 'AAC • M4A', 'OPUS • MP3 • OGG', 'VOCAL CLEAR', 'DEEP BASS'];
 
     function getMusicItems() {
-      return visibleItems().filter(it => it.type === 'audio');
+      return visibleItems().filter(it => it.type === 'audio' && !it.isRecording);
     }
 
     function renderMusic() {
@@ -1564,14 +1565,16 @@
       if (dp) {
         const fx = state.prefs.audioFxMode || 0;
         dp.classList.toggle('on', fx !== 0);
-        dp.textContent = fx === 1 ? '◎ Spatial 3D: ON' : (fx === 2 ? '◎ Theater 3D: ON' : '◎ Spatial 3D');
+        dp.textContent = '◎ ' + (FX_LABELS[fx] || 'Auto Smart Audio');
       }
 
       const cats = [
         { id:'all', label:'All Songs' },
-        { id:'hires', label:'Hi-Res Lossless' },
-        { id:'flac', label:'FLAC / ALAC' },
-        { id:'mp3', label:'MP3 / AAC' }
+        { id:'lossless', label:'∿ Lossless (FLAC/ALAC/WAV)' },
+        { id:'dolby', label:'◎ Dolby (AC3/EAC3/DTS)' },
+        { id:'aac', label:'✦ AAC / M4A' },
+        { id:'opus', label:'✦ Opus / OGG' },
+        { id:'mp3', label:'♫ MP3' }
       ];
       const ch = document.getElementById('musicChips');
       if (ch) ch.innerHTML = cats.map(c => `<button class="chip ${state.musicCat===c.id?'active':''}" onclick="state.musicCat='${c.id}';renderMusic()">${c.label}</button>`).join('');
@@ -1595,9 +1598,11 @@
 
       const filtered = songs.filter(it => {
         const f = String(it.format || '').toUpperCase();
-        if (state.musicCat === 'hires') return isHiResItem(it);
-        if (state.musicCat === 'flac') return f === 'FLAC' || f === 'ALAC' || f === 'WAV';
-        if (state.musicCat === 'mp3') return f === 'MP3' || f === 'AAC' || f === 'M4A';
+        if (state.musicCat === 'lossless') return f === 'FLAC' || f === 'ALAC' || f === 'WAV';
+        if (state.musicCat === 'dolby') return f === 'AC3' || f === 'EAC3' || f === 'EC3' || f === 'DTS' || f === 'MKA';
+        if (state.musicCat === 'aac') return f === 'AAC' || f === 'M4A';
+        if (state.musicCat === 'opus') return f === 'OPUS' || f === 'OGG' || f === 'WEBM';
+        if (state.musicCat === 'mp3') return f === 'MP3';
         return true;
       });
       const listEl = document.getElementById('musicList');
@@ -1891,7 +1896,7 @@
       setCnt('cntLocal', state.items.filter(x => x.source === 'local').length);
       setCnt('cntWL', state.watchLater.length);
       setCnt('cntFav', state.favs.length);
-      setCnt('cntMusic', state.items.filter(x => x.type === 'audio').length);
+      setCnt('cntMusic', getMusicItems().length);
 
       const histItems = state.history.map(id => state.items.find(x => x.id === id)).filter(Boolean);
       document.getElementById('historyRail').innerHTML = histItems.length
@@ -1961,6 +1966,7 @@
             sizeBytes: it.sizeBytes || 0,
             folder: it.folder || 'Phone Storage',
             artist: it.artist || '',
+            isRecording: !!it.isRecording,
             thumb: it.thumb || null
           };
         });
@@ -3379,16 +3385,17 @@
             ${state.repos.map((r, i) => `<div class="s-row"><span class="s-row-l" style="font-size:13px">${esc(r.name)}</span><button style="color:var(--accent);font-size:12px;font-weight:700" onclick="state.repos.splice(${i},1);safeSet('tmx12_repos',state.repos);openSheet('extensions')">Remove</button></div>`).join('')}
           </div>`;
       } else if (view === 'dolby') {
-        title.textContent = 'Spatial 3D & Audio FX';
+        title.textContent = 'Audio Format Studio (8 Profiles)';
         const fx = state.prefs.audioFxMode || 0;
         body.innerHTML = `
           <div class="s-pad">
-            <div style="font-size:12.5px;color:var(--text-dim);line-height:1.45">Works across both Video Player &amp; Studio Music Player with native Media3 + FFmpeg (AC3 / E-AC3 / Dolby Atmos / Lossless FLAC).</div>
+            <div style="font-size:12.5px;color:var(--text-dim);line-height:1.45">Pick Auto Smart Audio to match each song automatically, or lock a dedicated studio profile for FLAC, Dolby, AAC, Opus &amp; MP3.</div>
             ${FX_LABELS.map((lbl, i) => `
-              <button class="s-row" onclick="state.prefs.audioFxMode=${i};safeSet('tmx12_prefs',state.prefs);if(hasBridge()&&window.AndroidBridge.setAudioFxMode)window.AndroidBridge.setAudioFxMode(${i});renderMusic();toast('Audio: ${lbl}');closeSheet()">
+              <button class="s-row" style="${fx===i?'background:var(--accent-soft);border:1px solid var(--accent)':''}" onclick="state.prefs.audioFxMode=${i};safeSet('tmx12_prefs',state.prefs);if(hasBridge()&&window.AndroidBridge.setAudioFxMode)window.AndroidBridge.setAudioFxMode(${i});renderMusic();toast('Audio: ${lbl}');closeSheet()">
                 <span class="s-row-l">${fx===i?'✓ ':'  '}${lbl}</span>
+                <span class="s-row-r" style="font-size:11px;font-weight:700">${FX_TAGS[i] || ''}</span>
               </button>`).join('')}
-            ${hasBridge() ? `<button class="glass-btn primary" onclick="window.AndroidBridge.openSystemSoundSettings();closeSheet()">⚙ Open Phone Sound & Atmos Settings</button>` : ''}
+            ${hasBridge() ? `<button class="glass-btn primary" onclick="window.AndroidBridge.openSystemSoundSettings();closeSheet()">⚙ Open Phone Sound &amp; Atmos Settings</button>` : ''}
           </div>`;
       } else if (view === 'sleep') {
         title.textContent = 'Sleep Timer';
