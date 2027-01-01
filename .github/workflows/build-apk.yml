@@ -34,6 +34,7 @@ jobs:
       - name: Add TubeMX native code
         run: |
           cp MainActivity.java android/app/src/main/java/com/tubemx/pro/MainActivity.java
+          sed -i 's#<application#<application android:usesCleartextTraffic="true"#' android/app/src/main/AndroidManifest.xml
           for p in READ_MEDIA_VIDEO READ_MEDIA_AUDIO READ_EXTERNAL_STORAGE; do
             sed -i "s#</manifest>#    <uses-permission android:name=\"android.permission.$p\" />\n</manifest>#" android/app/src/main/AndroidManifest.xml
           done
