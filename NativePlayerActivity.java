@@ -13,7 +13,11 @@ import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.RectF;
 import android.graphics.SurfaceTexture;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
@@ -40,6 +44,8 @@ import android.view.SurfaceView;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
+import android.view.animation.DecelerateInterpolator;
+import android.view.animation.OvershootInterpolator;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
@@ -89,11 +95,13 @@ import java.util.regex.Pattern;
 import javax.microedition.khronos.egl.EGLConfig;
 import javax.microedition.khronos.opengles.GL10;
 
-// CineGlass Pro v16 — Dual-Mode Native Media3 + FFmpeg Player:
-// 1. Zero-Copy SurfaceView (Standard 4K60) + True OpenGL ES 2.0 / GLSL Shader Surface (Vivid P3, HDR, 4K Sharpen)
-// 2. Studio Music Portrait Player + Live Synced Lyrics (LRCLIB + Local .lrc)
-// 3. Auto Online Subtitle Downloader (OpenSubtitles v1 REST API) + Embedded/External Subtitles + Font Size
-// 4. Spatial 3D Surround / Theater / Dialogue Boost / 200% Boost + PiP + Service-Owned Background Play
+// CineGlass Pro v17 — Butter-Smooth 4K60 Media3 + FFmpeg + Zero-Freeze GLSL + Premium Vector UI
+// Fixes & Upgrades:
+// 1. Single Dynamic Surface Host: cleanly swaps SurfaceView (0-copy 4K60) <-> Pure-Float GLSL Shader (ZERO freeze!)
+// 2. Premium Custom Vector Canvas Controls (Modern Frosted-Glass Play/Pause/Prev/Next — ZERO old emojis!)
+// 3. Animated Graphical Audio Mode Banner (Distinct custom emblems for Lossless, Dolby Atmos 3D, Dolby Digital Theater, Dialogue & Deep Bass)
+// 4. Modern Glass Bottom-Sheet Pickers for Audio Enhancement & GLSL Color Modes
+// 5. Ultra-Lean UI Loop (only updates visible overlay -> zero jank during 4K 60fps playback)
 public class NativePlayerActivity extends Activity implements MainActivity.PlayerUiListener {
     public static final String EXTRA_ATTACH_EXISTING = "attachExisting";
 
@@ -119,12 +127,39 @@ public class NativePlayerActivity extends Activity implements MainActivity.Playe
             "High Contrast (GLSL)",
             "Noir B&W (GLSL)"
     };
-    private final String[] FX_NAMES = {
-            "Lossless Direct (Off)",
-            "Spatial 3D Surround",
-            "Theater Digital Surround",
-            "Dialogue Boost",
-            "Deep Bass Studio"
+    private final String[] COLOR_DESCS = {
+            "Direct hardware scanout • Max battery & 4K60 speed",
+            "Skin-safe wide-gamut vibrance + micro-contrast",
+            "Filmic S-curve HDR tone mapping & deep blacks",
+            "Real-time 5-tap GPU edge sharpening for 4K clarity",
+            "Balanced cinematic contrast & natural tones",
+            "Soft golden warmth for movies & dramas",
+            "Crisp cool daylight tone & bright highlights",
+            "Warm blue-light filter for comfortable night viewing",
+            "Punchy deep shadows & high dynamic pop",
+            "Classic high-contrast monochrome cinema look"
+    };
+
+    private final String[] FX_TITLES = {
+            "LOSSLESS AUDIO",
+            "DOLBY ATMOS • SPATIAL 3D",
+            "DOLBY DIGITAL • THEATER",
+            "DIALOGUE CLARITY",
+            "DEEP BASS STUDIO"
+    };
+    private final String[] FX_DESCS = {
+            "Bit-Perfect Direct • No DSP alteration",
+            "360° Wide Spatial Soundstage + Airy Treble",
+            "Cinema Surround Punch + Rich Theater Depth",
+            "Crystal Vocal Isolation • Clear Speech",
+            "Sub-Harmonic Deep Bass Punch"
+    };
+    private final int[] FX_COLORS = {
+            0xFFFBBF24, // Lossless Gold
+            0xFF38BDF8, // Atmos Cyan-Blue
+            0xFFFB923C, // Dolby Digital Theater Amber
+            0xFF34D399, // Dialogue Mint-Green
+            0xFFF43F5E  // Bass Crimson
     };
 
     private boolean isLocked = false;
@@ -140,6 +175,7 @@ public class NativePlayerActivity extends Activity implements MainActivity.Playe
     private float subSizeFraction = 0.0533f;
     private boolean receiverRegistered = false;
     private String lastLyricsTrackId = "";
+    private String lastBannerTrackId = "";
     private Bitmap lastBgBmp = null;
 
     // Synced Lyrics Data
@@ -155,17 +191,27 @@ public class NativePlayerActivity extends Activity implements MainActivity.Playe
     // Root & Video Mode Views
     private FrameLayout root;
     private FrameLayout videoRoot;
+    private FrameLayout surfaceHost; // Single host -> ZERO sibling SurfaceView Z-order conflict!
     private SurfaceView surfaceView;
     private GLVideoView glVideoView;
     private SubtitleView subtitleView;
     private ProgressBar loadingSpinner;
     private FrameLayout videoOverlay;
-    private TextView vTitleView, vCodecPill, vTimeCur, vTimeDur, vSpeedBtn, vFitBtn, vDecoderBtn, vSpatialBtn, osdView, unlockBtn;
-    private Button vSongBtn, vVideoBtn, vPlayPauseBtn;
+    private TextView vTitleView, vCodecPill, vTimeCur, vTimeDur, vSpeedBtn, vFitBtn, vDecoderBtn, vSpatialBtn, vGlslBtn, osdView, unlockBtn;
+    private Button vSongBtn, vVideoBtn;
+    private VectorIconView vPlayPauseBtn, amPlayPauseBtn;
     private SeekBar vSeekBar;
     private LinearLayout brightHud, volHud;
     private View brightFill, volFill;
     private TextView brightValTxt, volValTxt;
+
+    // Graphical Audio Mode Showcase Banner + Glass Bottom Sheet
+    private LinearLayout audioBanner;
+    private AudioEmblemView bannerEmblem;
+    private TextView bannerTitle, bannerSub, bannerTag;
+    private FrameLayout glassSheetBackdrop;
+    private LinearLayout glassSheetCard, glassSheetBody;
+    private TextView glassSheetTitle;
 
     // Studio Music Portrait Mode Views
     private LinearLayout amRoot;
@@ -174,20 +220,22 @@ public class NativePlayerActivity extends Activity implements MainActivity.Playe
     private ImageView amBigCover, amSmallCover;
     private TextView amBigTitle, amBigArtist, amSmallTitle, amSmallArtist;
     private TextView amTimeCur, amTimeRem, amQualityBadge, amLyricsStatus;
-    private Button amSongBtn, amVideoBtn, amPlayPauseBtn;
-    private TextView amLyricsTabBtn, amSpatialTabBtn;
+    private Button amSongBtn, amVideoBtn;
+    private VectorIconView amLyricsTabBtn, amSpatialTabBtn;
     private LinearLayout amModeToggleWrap;
     private SeekBar amSeekBar, amVolBar;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable hideControlsRun = () -> setControlsVisible(false);
     private final Runnable hideOsdRun = () -> { if (osdView != null) osdView.setVisibility(View.GONE); };
+    private final Runnable hideBannerRun = () -> hideAudioBanner();
     private final Runnable hideUnlockRun = () -> { if (unlockBtn != null) unlockBtn.setVisibility(View.GONE); unlockTaps = 0; };
     private final Runnable progressTick = new Runnable() {
         @Override
         public void run() {
             updateProgressAndLyrics();
-            handler.postDelayed(this, 300);
+            int delay = (MainActivity.sharedAudioOnly && lyricsVisible) ? 160 : 500;
+            handler.postDelayed(this, delay);
         }
     };
 
@@ -210,11 +258,320 @@ public class NativePlayerActivity extends Activity implements MainActivity.Playe
     };
 
     // =========================================================================
-    // TRUE OPENGL ES 2.0 / GLSL CUSTOM GPU VIDEO SHADER VIEW (ZERO-COPY 60FPS)
+    // 1. PREMIUM VECTOR CANVAS ICON BUTTON (MODERN GLASS LOOK — ZERO EMOJIS!)
     // =========================================================================
-    public interface OnGlSurfaceReady {
-        void onSurfaceCreated(Surface surface);
+    static final int IC_PLAY = 1, IC_PAUSE = 2, IC_PREV = 3, IC_NEXT = 4, IC_BACK = 5,
+            IC_LOCK = 6, IC_PIP = 7, IC_ROTATE = 8, IC_SETTINGS = 9, IC_LYRICS = 10,
+            IC_SPATIAL = 11, IC_QUEUE = 12, IC_VOL_LOW = 13, IC_VOL_HIGH = 14, IC_MINIMIZE = 15;
+
+    static class VectorIconView extends View {
+        private int iconType;
+        private int iconColor = Color.WHITE;
+        private float iconScale = 0.50f;
+        private final Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint strokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Path path = new Path();
+        private final RectF rect = new RectF();
+
+        public VectorIconView(Context ctx, int type, int color, float scale) {
+            super(ctx);
+            this.iconType = type;
+            this.iconColor = color;
+            this.iconScale = scale;
+            fillPaint.setStyle(Paint.Style.FILL);
+            strokePaint.setStyle(Paint.Style.STROKE);
+            strokePaint.setStrokeCap(Paint.Cap.ROUND);
+            strokePaint.setStrokeJoin(Paint.Join.ROUND);
+            setClickable(true);
+        }
+
+        public void setIconType(int type) {
+            if (this.iconType != type) { this.iconType = type; invalidate(); }
+        }
+
+        public void setIconColor(int color) {
+            if (this.iconColor != color) { this.iconColor = color; invalidate(); }
+        }
+
+        @Override
+        public boolean onTouchEvent(MotionEvent e) {
+            if (e.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                animate().scaleX(0.86f).scaleY(0.86f).setDuration(80).start();
+            } else if (e.getActionMasked() == MotionEvent.ACTION_UP || e.getActionMasked() == MotionEvent.ACTION_CANCEL) {
+                animate().scaleX(1f).scaleY(1f).setDuration(140).setInterpolator(new OvershootInterpolator(1.6f)).start();
+            }
+            return super.onTouchEvent(e);
+        }
+
+        @Override
+        protected void onDraw(Canvas c) {
+            super.onDraw(c);
+            float w = getWidth(), h = getHeight();
+            float s = Math.min(w, h) * iconScale;
+            float cx = w * 0.5f, cy = h * 0.5f;
+            float r = s * 0.5f;
+            float sw = Math.max(2.4f, s * 0.115f);
+
+            fillPaint.setColor(iconColor);
+            strokePaint.setColor(iconColor);
+            strokePaint.setStrokeWidth(sw);
+            path.reset();
+
+            switch (iconType) {
+                case IC_PLAY: {
+                    // Optically centered sleek rounded play triangle
+                    float ox = s * 0.06f;
+                    float left = cx - r * 0.68f + ox;
+                    float right = cx + r * 0.88f + ox;
+                    float top = cy - r * 0.84f;
+                    float bot = cy + r * 0.84f;
+                    path.moveTo(left, top);
+                    path.lineTo(right, cy);
+                    path.lineTo(left, bot);
+                    path.close();
+                    fillPaint.setPathEffect(new android.graphics.CornerPathEffect(s * 0.14f));
+                    c.drawPath(path, fillPaint);
+                    fillPaint.setPathEffect(null);
+                    break;
+                }
+                case IC_PAUSE: {
+                    // Modern twin rounded-pill pause bars
+                    float barW = s * 0.25f;
+                    float barH = s * 0.82f;
+                    float gap = s * 0.16f;
+                    float rad = barW * 0.45f;
+                    rect.set(cx - gap * 0.5f - barW, cy - barH * 0.5f, cx - gap * 0.5f, cy + barH * 0.5f);
+                    c.drawRoundRect(rect, rad, rad, fillPaint);
+                    rect.set(cx + gap * 0.5f, cy - barH * 0.5f, cx + gap * 0.5f + barW, cy + barH * 0.5f);
+                    c.drawRoundRect(rect, rad, rad, fillPaint);
+                    break;
+                }
+                case IC_PREV: {
+                    float barW = s * 0.15f;
+                    float barH = s * 0.72f;
+                    rect.set(cx - r * 0.78f, cy - barH * 0.5f, cx - r * 0.78f + barW, cy + barH * 0.5f);
+                    c.drawRoundRect(rect, barW * 0.5f, barW * 0.5f, fillPaint);
+                    path.moveTo(cx + r * 0.75f, cy - r * 0.68f);
+                    path.lineTo(cx - r * 0.42f, cy);
+                    path.lineTo(cx + r * 0.75f, cy + r * 0.68f);
+                    path.close();
+                    fillPaint.setPathEffect(new android.graphics.CornerPathEffect(s * 0.10f));
+                    c.drawPath(path, fillPaint);
+                    fillPaint.setPathEffect(null);
+                    break;
+                }
+                case IC_NEXT: {
+                    float barW = s * 0.15f;
+                    float barH = s * 0.72f;
+                    rect.set(cx + r * 0.78f - barW, cy - barH * 0.5f, cx + r * 0.78f, cy + barH * 0.5f);
+                    c.drawRoundRect(rect, barW * 0.5f, barW * 0.5f, fillPaint);
+                    path.moveTo(cx - r * 0.75f, cy - r * 0.68f);
+                    path.lineTo(cx + r * 0.42f, cy);
+                    path.lineTo(cx - r * 0.75f, cy + r * 0.68f);
+                    path.close();
+                    fillPaint.setPathEffect(new android.graphics.CornerPathEffect(s * 0.10f));
+                    c.drawPath(path, fillPaint);
+                    fillPaint.setPathEffect(null);
+                    break;
+                }
+                case IC_BACK: {
+                    path.moveTo(cx + r * 0.35f, cy - r * 0.62f);
+                    path.lineTo(cx - r * 0.35f, cy);
+                    path.lineTo(cx + r * 0.35f, cy + r * 0.62f);
+                    c.drawPath(path, strokePaint);
+                    break;
+                }
+                case IC_MINIMIZE: {
+                    path.moveTo(cx - r * 0.62f, cy - r * 0.22f);
+                    path.lineTo(cx, cy + r * 0.36f);
+                    path.lineTo(cx + r * 0.62f, cy - r * 0.22f);
+                    c.drawPath(path, strokePaint);
+                    break;
+                }
+                case IC_LOCK: {
+                    rect.set(cx - r * 0.64f, cy - r * 0.12f, cx + r * 0.64f, cy + r * 0.76f);
+                    c.drawRoundRect(rect, r * 0.22f, r * 0.22f, strokePaint);
+                    rect.set(cx - r * 0.38f, cy - r * 0.72f, cx + r * 0.38f, cy + r * 0.18f);
+                    c.drawArc(rect, 180, 180, false, strokePaint);
+                    c.drawCircle(cx, cy + r * 0.32f, sw * 0.55f, fillPaint);
+                    break;
+                }
+                case IC_PIP: {
+                    rect.set(cx - r * 0.84f, cy - r * 0.62f, cx + r * 0.84f, cy + r * 0.62f);
+                    c.drawRoundRect(rect, r * 0.20f, r * 0.20f, strokePaint);
+                    rect.set(cx + r * 0.04f, cy + r * 0.02f, cx + r * 0.66f, cy + r * 0.44f);
+                    c.drawRoundRect(rect, r * 0.12f, r * 0.12f, fillPaint);
+                    break;
+                }
+                case IC_ROTATE: {
+                    rect.set(cx - r * 0.66f, cy - r * 0.66f, cx + r * 0.66f, cy + r * 0.66f);
+                    c.drawArc(rect, -60, 285, false, strokePaint);
+                    path.moveTo(cx + r * 0.22f, cy - r * 0.86f);
+                    path.lineTo(cx + r * 0.68f, cy - r * 0.54f);
+                    path.lineTo(cx + r * 0.18f, cy - r * 0.34f);
+                    c.drawPath(path, strokePaint);
+                    break;
+                }
+                case IC_SETTINGS: {
+                    c.drawCircle(cx, cy, r * 0.34f, strokePaint);
+                    for (int i = 0; i < 8; i++) {
+                        double ang = Math.toRadians(i * 45);
+                        float x1 = cx + (float) Math.cos(ang) * r * 0.58f;
+                        float y1 = cy + (float) Math.sin(ang) * r * 0.58f;
+                        float x2 = cx + (float) Math.cos(ang) * r * 0.84f;
+                        float y2 = cy + (float) Math.sin(ang) * r * 0.84f;
+                        c.drawLine(x1, y1, x2, y2, strokePaint);
+                    }
+                    break;
+                }
+                case IC_LYRICS: {
+                    rect.set(cx - r * 0.78f, cy - r * 0.64f, cx + r * 0.78f, cy + r * 0.46f);
+                    c.drawRoundRect(rect, r * 0.26f, r * 0.26f, strokePaint);
+                    c.drawLine(cx - r * 0.36f, cy + r * 0.46f, cx - r * 0.56f, cy + r * 0.78f, strokePaint);
+                    c.drawCircle(cx - r * 0.22f, cy - r * 0.10f, sw * 0.65f, fillPaint);
+                    c.drawCircle(cx + r * 0.22f, cy - r * 0.10f, sw * 0.65f, fillPaint);
+                    break;
+                }
+                case IC_SPATIAL: {
+                    c.drawCircle(cx, cy, r * 0.20f, fillPaint);
+                    rect.set(cx - r * 0.52f, cy - r * 0.52f, cx + r * 0.52f, cy + r * 0.52f);
+                    c.drawArc(rect, -50, 100, false, strokePaint);
+                    c.drawArc(rect, 130, 100, false, strokePaint);
+                    rect.set(cx - r * 0.86f, cy - r * 0.86f, cx + r * 0.86f, cy + r * 0.86f);
+                    c.drawArc(rect, -48, 96, false, strokePaint);
+                    c.drawArc(rect, 132, 96, false, strokePaint);
+                    break;
+                }
+                case IC_QUEUE: {
+                    c.drawLine(cx - r * 0.75f, cy - r * 0.46f, cx + r * 0.75f, cy - r * 0.46f, strokePaint);
+                    c.drawLine(cx - r * 0.75f, cy, cx + r * 0.75f, cy, strokePaint);
+                    c.drawLine(cx - r * 0.75f, cy + r * 0.46f, cx + r * 0.40f, cy + r * 0.46f, strokePaint);
+                    break;
+                }
+                case IC_VOL_LOW:
+                case IC_VOL_HIGH: {
+                    path.moveTo(cx - r * 0.75f, cy - r * 0.28f);
+                    path.lineTo(cx - r * 0.35f, cy - r * 0.28f);
+                    path.lineTo(cx + r * 0.10f, cy - r * 0.66f);
+                    path.lineTo(cx + r * 0.10f, cy + r * 0.66f);
+                    path.lineTo(cx - r * 0.35f, cy + r * 0.28f);
+                    path.lineTo(cx - r * 0.75f, cy + r * 0.28f);
+                    path.close();
+                    c.drawPath(path, fillPaint);
+                    if (iconType == IC_VOL_HIGH) {
+                        rect.set(cx - r * 0.18f, cy - r * 0.44f, cx + r * 0.56f, cy + r * 0.44f);
+                        c.drawArc(rect, -48, 96, false, strokePaint);
+                        rect.set(cx - r * 0.08f, cy - r * 0.76f, cx + r * 0.88f, cy + r * 0.76f);
+                        c.drawArc(rect, -48, 96, false, strokePaint);
+                    }
+                    break;
+                }
+            }
+        }
     }
+
+    // =========================================================================
+    // 2. GRAPHICAL AUDIO EMBLEM VIEW (DISTINCT CANVAS GRAPHICS FOR EVERY MODE!)
+    // =========================================================================
+    static class AudioEmblemView extends View {
+        private int mode = MainActivity.FX_OFF;
+        private int accent = 0xFFFBBF24;
+        private final Paint pStroke = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint pFill = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF rf = new RectF();
+        private final Path path = new Path();
+
+        public AudioEmblemView(Context ctx) {
+            super(ctx);
+            pStroke.setStyle(Paint.Style.STROKE);
+            pStroke.setStrokeCap(Paint.Cap.ROUND);
+            pStroke.setStrokeJoin(Paint.Join.ROUND);
+            pFill.setStyle(Paint.Style.FILL);
+        }
+
+        public void setMode(int mode, int accentColor) {
+            this.mode = mode;
+            this.accent = accentColor;
+            invalidate();
+        }
+
+        @Override
+        protected void onDraw(Canvas c) {
+            super.onDraw(c);
+            float w = getWidth(), h = getHeight();
+            float cx = w * 0.5f, cy = h * 0.5f, r = Math.min(w, h) * 0.44f;
+
+            // Subtle glowing circular backdrop
+            pFill.setColor((accent & 0x00FFFFFF) | 0x26000000);
+            c.drawCircle(cx, cy, r, pFill);
+            pStroke.setColor((accent & 0x00FFFFFF) | 0x88000000);
+            pStroke.setStrokeWidth(Math.max(2f, r * 0.08f));
+            c.drawCircle(cx, cy, r, pStroke);
+
+            pStroke.setColor(accent);
+            pFill.setColor(accent);
+            pStroke.setStrokeWidth(Math.max(2.6f, r * 0.13f));
+            path.reset();
+
+            if (mode == MainActivity.FX_OFF) {
+                // LOSSLESS: Twin precision harmonic sine waves
+                for (int wave = 0; wave < 2; wave++) {
+                    path.reset();
+                    float amp = r * (wave == 0 ? 0.38f : 0.22f);
+                    float phase = wave == 0 ? 0f : 1.1f;
+                    pStroke.setColor(wave == 0 ? accent : 0xFFFFFFFF);
+                    for (int i = 0; i <= 24; i++) {
+                        float t = i / 24f;
+                        float x = cx - r * 0.62f + t * (r * 1.24f);
+                        float y = cy + (float) Math.sin(t * Math.PI * 3.0 + phase) * amp;
+                        if (i == 0) path.moveTo(x, y); else path.lineTo(x, y);
+                    }
+                    c.drawPath(path, pStroke);
+                }
+            } else if (mode == MainActivity.FX_SPATIAL_3D) {
+                // DOLBY ATMOS / SPATIAL 3D: 360° acoustic rings + center listener node
+                c.drawCircle(cx, cy, r * 0.18f, pFill);
+                rf.set(cx - r * 0.45f, cy - r * 0.45f, cx + r * 0.45f, cy + r * 0.45f);
+                c.drawArc(rf, -55, 110, false, pStroke);
+                c.drawArc(rf, 125, 110, false, pStroke);
+                pStroke.setColor(0xFFFFFFFF);
+                rf.set(cx - r * 0.72f, cy - r * 0.72f, cx + r * 0.72f, cy + r * 0.72f);
+                c.drawArc(rf, -42, 84, false, pStroke);
+                c.drawArc(rf, 138, 84, false, pStroke);
+                c.drawArc(rf, 238, 64, false, pStroke);
+            } else if (mode == MainActivity.FX_THEATER) {
+                // DOLBY DIGITAL / THEATER: Dual opposed D-arcs + cinema screen frame
+                rf.set(cx - r * 0.68f, cy - r * 0.42f, cx - r * 0.04f, cy + r * 0.42f);
+                c.drawArc(rf, -90, 180, false, pStroke);
+                c.drawLine(cx - r * 0.36f, cy - r * 0.42f, cx - r * 0.36f, cy + r * 0.42f, pStroke);
+                rf.set(cx + r * 0.04f, cy - r * 0.42f, cx + r * 0.68f, cy + r * 0.42f);
+                c.drawArc(rf, 90, 180, false, pStroke);
+                c.drawLine(cx + r * 0.36f, cy - r * 0.42f, cx + r * 0.36f, cy + r * 0.42f, pStroke);
+            } else if (mode == MainActivity.FX_VOCAL_DIALOG) {
+                // DIALOGUE CLARITY: Studio vocal bars (crystal speech equalizer)
+                float[] hs = {0.28f, 0.56f, 0.78f, 0.52f, 0.30f};
+                float step = r * 0.28f;
+                for (int i = 0; i < hs.length; i++) {
+                    float bx = cx + (i - 2) * step;
+                    float bh = r * hs[i];
+                    c.drawLine(bx, cy - bh * 0.5f, bx, cy + bh * 0.5f, pStroke);
+                }
+            } else {
+                // DEEP BASS STUDIO: Concentric subwoofer pulse rings
+                c.drawCircle(cx, cy, r * 0.26f, pFill);
+                pStroke.setColor(0xFFFFFFFF);
+                c.drawCircle(cx, cy, r * 0.50f, pStroke);
+                pStroke.setColor(accent);
+                c.drawCircle(cx, cy, r * 0.72f, pStroke);
+            }
+        }
+    }
+
+    // =========================================================================
+    // 3. ZERO-FREEZE PURE-FLOAT OPENGL ES 2.0 / GLSL SHADER VIEW
+    //    (Strict GLSL ES 1.00 — ZERO uniform int bugs, 0ms live preset switching!)
+    // =========================================================================
+    public interface OnGlSurfaceReady { void onSurfaceCreated(Surface surface); }
 
     static class GLVideoView extends GLSurfaceView implements GLSurfaceView.Renderer, SurfaceTexture.OnFrameAvailableListener {
         private static final String VERTEX_SHADER =
@@ -227,68 +584,56 @@ public class NativePlayerActivity extends Activity implements MainActivity.Playe
                 "  vTex = (uTexMat * aTex).xy;\n" +
                 "}\n";
 
+        // Branch-free, Mali/Adreno 100%-compatible GLSL ES 1.00 fragment shader
         private static final String FRAGMENT_SHADER =
                 "#extension GL_OES_EGL_image_external : require\n" +
                 "precision mediump float;\n" +
                 "varying vec2 vTex;\n" +
                 "uniform samplerExternalOES sTex;\n" +
-                "uniform int uMode;\n" +
+                "uniform float uVib;\n" +
+                "uniform float uCon;\n" +
+                "uniform float uBri;\n" +
+                "uniform float uHdr;\n" +
+                "uniform float uSharp;\n" +
+                "uniform vec3 uTint;\n" +
+                "uniform float uNoir;\n" +
                 "uniform vec2 uTexel;\n" +
-                "vec3 applyVibrance(vec3 c, float vib) {\n" +
-                "  float mx = max(c.r, max(c.g, c.b));\n" +
-                "  float avg = (c.r + c.g + c.b) / 3.0;\n" +
-                "  float amt = (abs(mx - avg) * 2.0) * vib;\n" +
-                "  // Protect skin-tone reds while making greens & blues vivid\n" +
-                "  float skinMask = clamp((c.r - max(c.g, c.b)) * 3.0, 0.0, 1.0);\n" +
-                "  amt *= (1.0 - skinMask * 0.65);\n" +
-                "  return mix(c, vec3(mx), -amt);\n" +
-                "}\n" +
                 "void main() {\n" +
-                "  vec4 px = texture2D(sTex, vTex);\n" +
-                "  vec3 c = px.rgb;\n" +
-                "  if (uMode == 1) {\n" +
-                "    // Vivid P3 Pro: skin-safe vibrance + subtle micro-contrast\n" +
-                "    c = applyVibrance(c, 0.36);\n" +
-                "    c = (c - 0.5) * 1.07 + 0.508;\n" +
-                "  } else if (uMode == 2) {\n" +
-                "    // Cinema HDR: filmic S-curve tone mapping + rich shadows\n" +
-                "    c = applyVibrance(c, 0.24);\n" +
-                "    vec3 sCurve = c * c * (3.0 - 2.0 * c);\n" +
-                "    c = mix(c, sCurve, 0.38);\n" +
-                "    c = (c - 0.5) * 1.08 + 0.505;\n" +
-                "  } else if (uMode == 3) {\n" +
-                "    // Ultra Sharp 4K: 5-tap GPU Unsharp Mask\n" +
+                "  vec3 c = texture2D(sTex, vTex).rgb;\n" +
+                "  if (uSharp > 0.01) {\n" +
                 "    vec3 blur = (texture2D(sTex, vTex + vec2(uTexel.x, 0.0)).rgb\n" +
                 "               + texture2D(sTex, vTex - vec2(uTexel.x, 0.0)).rgb\n" +
                 "               + texture2D(sTex, vTex + vec2(0.0, uTexel.y)).rgb\n" +
                 "               + texture2D(sTex, vTex - vec2(0.0, uTexel.y)).rgb) * 0.25;\n" +
-                "    c = c + (c - blur) * 0.65;\n" +
-                "    c = applyVibrance(c, 0.16);\n" +
-                "  } else if (uMode == 4) {\n" +
-                "    // Theater Reference\n" +
-                "    c = (c - 0.5) * 1.12 + 0.485;\n" +
-                "    c = applyVibrance(c, 0.12);\n" +
-                "  } else if (uMode == 5) {\n" +
-                "    // Warm Natural\n" +
-                "    c *= vec3(1.06, 1.01, 0.90);\n" +
-                "  } else if (uMode == 6) {\n" +
-                "    // Cool Crisp\n" +
-                "    c *= vec3(0.94, 1.02, 1.10);\n" +
-                "    c = (c - 0.5) * 1.06 + 0.5;\n" +
-                "  } else if (uMode == 7) {\n" +
-                "    // Night Eye Care (Blue Light Filter)\n" +
-                "    c *= vec3(0.95, 0.85, 0.66);\n" +
-                "  } else if (uMode == 8) {\n" +
-                "    // High Contrast\n" +
-                "    c = (c - 0.5) * 1.28 + 0.5;\n" +
-                "  } else if (uMode == 9) {\n" +
-                "    // Noir B&W\n" +
+                "    c = c + (c - blur) * uSharp;\n" +
+                "  }\n" +
+                "  if (uVib > 0.01) {\n" +
+                "    float mx = max(c.r, max(c.g, c.b));\n" +
+                "    float avg = (c.r + c.g + c.b) * 0.33333;\n" +
+                "    float skinMask = clamp((c.r - max(c.g, c.b)) * 3.0, 0.0, 1.0);\n" +
+                "    float amt = (abs(mx - avg) * 2.0) * uVib * (1.0 - skinMask * 0.65);\n" +
+                "    c = mix(c, vec3(mx), -amt);\n" +
+                "  }\n" +
+                "  c = clamp(c, 0.0, 1.0);\n" +
+                "  if (uHdr > 0.01) {\n" +
+                "    vec3 sCurve = c * c * (3.0 - 2.0 * c);\n" +
+                "    c = mix(c, sCurve, uHdr);\n" +
+                "  }\n" +
+                "  c = (c - 0.5) * uCon + 0.5 + uBri;\n" +
+                "  c *= uTint;\n" +
+                "  if (uNoir > 0.5) {\n" +
                 "    float lum = dot(c, vec3(0.299, 0.587, 0.114));\n" +
-                "    lum = (lum - 0.5) * 1.22 + 0.5;\n" +
                 "    c = vec3(lum);\n" +
                 "  }\n" +
                 "  gl_FragColor = vec4(clamp(c, 0.0, 1.0), 1.0);\n" +
                 "}\n";
+
+        private static final String FALLBACK_FRAGMENT =
+                "#extension GL_OES_EGL_image_external : require\n" +
+                "precision mediump float;\n" +
+                "varying vec2 vTex;\n" +
+                "uniform samplerExternalOES sTex;\n" +
+                "void main() { gl_FragColor = texture2D(sTex, vTex); }\n";
 
         private static final float[] QUAD = {
                 -1f, -1f, 0f, 0f,
@@ -299,17 +644,22 @@ public class NativePlayerActivity extends Activity implements MainActivity.Playe
 
         private final FloatBuffer vBuf;
         private final float[] texMat = new float[16];
-        private int program, texId, aPosLoc, aTexLoc, uTexMatLoc, uModeLoc, uTexelLoc;
+        private int program, texId, aPosLoc, aTexLoc, uTexMatLoc, sTexLoc;
+        private int uVibLoc = -1, uConLoc = -1, uBriLoc = -1, uHdrLoc = -1, uSharpLoc = -1, uTintLoc = -1, uNoirLoc = -1, uTexelLoc = -1;
         private SurfaceTexture surfaceTexture;
         private Surface outputSurface;
         private volatile boolean frameAvailable = false;
-        private volatile int shaderMode = 1;
+        private volatile float pVib = 0.34f, pCon = 1.07f, pBri = 0.008f, pHdr = 0f, pSharp = 0f, pTr = 1f, pTg = 1f, pTb = 1f, pNoir = 0f;
         private volatile float texelX = 1f / 1920f, texelY = 1f / 1080f;
+        private volatile int defW = 1920, defH = 1080;
         private OnGlSurfaceReady readyCb;
 
-        public GLVideoView(Context ctx, OnGlSurfaceReady cb) {
+        public GLVideoView(Context ctx, int initialMode, int vidW, int vidH, OnGlSurfaceReady cb) {
             super(ctx);
             readyCb = cb;
+            setVideoResolution(vidW, vidH);
+            setShaderMode(initialMode);
+            android.opengl.Matrix.setIdentityM(texMat, 0);
             setEGLContextClientVersion(2);
             setRenderer(this);
             setRenderMode(RENDERMODE_WHEN_DIRTY);
@@ -318,7 +668,19 @@ public class NativePlayerActivity extends Activity implements MainActivity.Playe
         }
 
         public void setShaderMode(int mode) {
-            shaderMode = mode;
+            // Pure float presets: {vib, con, bri, hdr, sharp, tintR, tintG, tintB, noir}
+            pVib = 0f; pCon = 1f; pBri = 0f; pHdr = 0f; pSharp = 0f; pTr = 1f; pTg = 1f; pTb = 1f; pNoir = 0f;
+            switch (mode) {
+                case 1: pVib = 0.36f; pCon = 1.07f; pBri = 0.008f; break;                             // Vivid P3 Pro
+                case 2: pVib = 0.24f; pCon = 1.08f; pBri = 0.005f; pHdr = 0.38f; break;               // Cinema HDR
+                case 3: pVib = 0.16f; pCon = 1.04f; pSharp = 0.65f; break;                            // Ultra Sharp 4K
+                case 4: pVib = 0.12f; pCon = 1.12f; pBri = -0.015f; break;                            // Theater Reference
+                case 5: pTr = 1.06f; pTg = 1.01f; pTb = 0.90f; break;                                 // Warm Natural
+                case 6: pCon = 1.06f; pTr = 0.94f; pTg = 1.02f; pTb = 1.10f; break;                   // Cool Crisp
+                case 7: pTr = 0.95f; pTg = 0.85f; pTb = 0.66f; break;                                 // Night Eye Care
+                case 8: pCon = 1.28f; pVib = 0.10f; break;                                            // High Contrast
+                case 9: pCon = 1.22f; pNoir = 1.0f; break;                                            // Noir B&W
+            }
             requestRender();
         }
 
@@ -326,8 +688,11 @@ public class NativePlayerActivity extends Activity implements MainActivity.Playe
 
         public void setVideoResolution(int w, int h) {
             if (w > 0 && h > 0) {
-                texelX = 1.0f / w;
-                texelY = 1.0f / h;
+                defW = w; defH = h;
+                texelX = 1.0f / w; texelY = 1.0f / h;
+                if (surfaceTexture != null) {
+                    try { surfaceTexture.setDefaultBufferSize(w, h); } catch (Exception ignored) {}
+                }
             }
         }
 
@@ -336,26 +701,41 @@ public class NativePlayerActivity extends Activity implements MainActivity.Playe
             if (surfaceTexture != null) { try { surfaceTexture.release(); } catch (Exception ignored) {} surfaceTexture = null; }
         }
 
-        private int compile(int type, String src) {
-            int s = GLES20.glCreateShader(type);
-            GLES20.glShaderSource(s, src);
-            GLES20.glCompileShader(s);
-            return s;
+        private int buildProgram(String vsSrc, String fsSrc) {
+            int vs = GLES20.glCreateShader(GLES20.GL_VERTEX_SHADER);
+            GLES20.glShaderSource(vs, vsSrc); GLES20.glCompileShader(vs);
+            int[] ok = new int[1];
+            GLES20.glGetShaderiv(vs, GLES20.GL_COMPILE_STATUS, ok, 0);
+            if (ok[0] == 0) return 0;
+
+            int fs = GLES20.glCreateShader(GLES20.GL_FRAGMENT_SHADER);
+            GLES20.glShaderSource(fs, fsSrc); GLES20.glCompileShader(fs);
+            GLES20.glGetShaderiv(fs, GLES20.GL_COMPILE_STATUS, ok, 0);
+            if (ok[0] == 0) return 0;
+
+            int prg = GLES20.glCreateProgram();
+            GLES20.glAttachShader(prg, vs); GLES20.glAttachShader(prg, fs);
+            GLES20.glLinkProgram(prg);
+            GLES20.glGetProgramiv(prg, GLES20.GL_LINK_STATUS, ok, 0);
+            return ok[0] != 0 ? prg : 0;
         }
 
         @Override
         public void onSurfaceCreated(GL10 gl, EGLConfig config) {
-            int vs = compile(GLES20.GL_VERTEX_SHADER, VERTEX_SHADER);
-            int fs = compile(GLES20.GL_FRAGMENT_SHADER, FRAGMENT_SHADER);
-            program = GLES20.glCreateProgram();
-            GLES20.glAttachShader(program, vs);
-            GLES20.glAttachShader(program, fs);
-            GLES20.glLinkProgram(program);
+            program = buildProgram(VERTEX_SHADER, FRAGMENT_SHADER);
+            if (program == 0) program = buildProgram(VERTEX_SHADER, FALLBACK_FRAGMENT);
 
             aPosLoc = GLES20.glGetAttribLocation(program, "aPos");
             aTexLoc = GLES20.glGetAttribLocation(program, "aTex");
             uTexMatLoc = GLES20.glGetUniformLocation(program, "uTexMat");
-            uModeLoc = GLES20.glGetUniformLocation(program, "uMode");
+            sTexLoc = GLES20.glGetUniformLocation(program, "sTex");
+            uVibLoc = GLES20.glGetUniformLocation(program, "uVib");
+            uConLoc = GLES20.glGetUniformLocation(program, "uCon");
+            uBriLoc = GLES20.glGetUniformLocation(program, "uBri");
+            uHdrLoc = GLES20.glGetUniformLocation(program, "uHdr");
+            uSharpLoc = GLES20.glGetUniformLocation(program, "uSharp");
+            uTintLoc = GLES20.glGetUniformLocation(program, "uTint");
+            uNoirLoc = GLES20.glGetUniformLocation(program, "uNoir");
             uTexelLoc = GLES20.glGetUniformLocation(program, "uTexel");
 
             int[] t = new int[1];
@@ -369,6 +749,7 @@ public class NativePlayerActivity extends Activity implements MainActivity.Playe
 
             releaseResources();
             surfaceTexture = new SurfaceTexture(texId);
+            try { surfaceTexture.setDefaultBufferSize(defW, defH); } catch (Exception ignored) {}
             surfaceTexture.setOnFrameAvailableListener(this);
             outputSurface = new Surface(surfaceTexture);
             if (readyCb != null) {
@@ -380,6 +761,7 @@ public class NativePlayerActivity extends Activity implements MainActivity.Playe
         @Override
         public void onSurfaceChanged(GL10 gl, int width, int height) {
             GLES20.glViewport(0, 0, width, height);
+            requestRender();
         }
 
         @Override
@@ -401,6 +783,7 @@ public class NativePlayerActivity extends Activity implements MainActivity.Playe
             }
             GLES20.glClearColor(0f, 0f, 0f, 1f);
             GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
+            if (program == 0) return;
             GLES20.glUseProgram(program);
 
             vBuf.position(0);
@@ -411,8 +794,15 @@ public class NativePlayerActivity extends Activity implements MainActivity.Playe
             GLES20.glEnableVertexAttribArray(aTexLoc);
 
             GLES20.glUniformMatrix4fv(uTexMatLoc, 1, false, texMat, 0);
-            GLES20.glUniform1i(uModeLoc, shaderMode);
-            GLES20.glUniform2f(uTexelLoc, texelX, texelY);
+            if (sTexLoc >= 0) GLES20.glUniform1i(sTexLoc, 0);
+            if (uVibLoc >= 0) GLES20.glUniform1f(uVibLoc, pVib);
+            if (uConLoc >= 0) GLES20.glUniform1f(uConLoc, pCon);
+            if (uBriLoc >= 0) GLES20.glUniform1f(uBriLoc, pBri);
+            if (uHdrLoc >= 0) GLES20.glUniform1f(uHdrLoc, pHdr);
+            if (uSharpLoc >= 0) GLES20.glUniform1f(uSharpLoc, pSharp);
+            if (uTintLoc >= 0) GLES20.glUniform3f(uTintLoc, pTr, pTg, pTb);
+            if (uNoirLoc >= 0) GLES20.glUniform1f(uNoirLoc, pNoir);
+            if (uTexelLoc >= 0) GLES20.glUniform2f(uTexelLoc, texelX, texelY);
 
             GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
             GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, texId);
@@ -466,7 +856,7 @@ public class NativePlayerActivity extends Activity implements MainActivity.Playe
         receiverRegistered = true;
 
         MainActivity.setUiListener(this);
-        attachVideoOutputSurface();
+        attachVideoOutputSurface(false);
         refreshAllUI();
         handler.post(progressTick);
         scheduleHideControls();
@@ -476,7 +866,7 @@ public class NativePlayerActivity extends Activity implements MainActivity.Playe
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
-        attachVideoOutputSurface();
+        attachVideoOutputSurface(false);
         refreshAllUI();
     }
 
@@ -504,11 +894,24 @@ public class NativePlayerActivity extends Activity implements MainActivity.Playe
 
     private TextView makePillBtn(String text, View.OnClickListener onClick) {
         TextView tv = new TextView(this);
-        tv.setText(text); tv.setTextColor(Color.WHITE); tv.setTextSize(12f); tv.setTypeface(null, Typeface.BOLD);
+        tv.setText(text); tv.setTextColor(Color.WHITE); tv.setTextSize(11.8f); tv.setTypeface(null, Typeface.BOLD);
         tv.setGravity(Gravity.CENTER); tv.setPadding(dp(10), dp(7), dp(10), dp(7));
-        tv.setBackground(pillBg(0x66000000, 18, 0x33FFFFFF));
+        tv.setBackground(pillBg(0x660B0C12, 18, 0x38FFFFFF));
         tv.setOnClickListener(onClick);
         return tv;
+    }
+
+    private VectorIconView makeGlassIconBtn(int iconType, int sizeDp, float iconScale, int bgColor, int strokeColor, View.OnClickListener click) {
+        VectorIconView v = new VectorIconView(this, iconType, Color.WHITE, iconScale);
+        if (bgColor != 0 || strokeColor != 0) {
+            GradientDrawable bg = new GradientDrawable();
+            bg.setColor(bgColor);
+            bg.setCornerRadius(dp(sizeDp / 2));
+            if (strokeColor != 0) bg.setStroke(dp(1), strokeColor);
+            v.setBackground(bg);
+        }
+        v.setOnClickListener(click);
+        return v;
     }
 
     private Button makeSegBtn(String label, View.OnClickListener click) {
@@ -520,42 +923,200 @@ public class NativePlayerActivity extends Activity implements MainActivity.Playe
         return b;
     }
 
+    // =========================================================================
+    // BUILD ROOT UI + VIDEO PLAYER + STUDIO MUSIC + AUDIO BANNER + GLASS SHEET
+    // =========================================================================
     private void buildRootUI() {
         root = new FrameLayout(this);
         root.setBackgroundColor(Color.BLACK);
 
         buildVideoPlayerUI();
         buildStudioMusicUI();
+        buildGraphicalAudioBanner();
+        buildGlassBottomSheet();
 
         osdView = new TextView(this);
-        osdView.setTextColor(Color.WHITE); osdView.setTextSize(14f); osdView.setTypeface(null, Typeface.BOLD);
+        osdView.setTextColor(Color.WHITE); osdView.setTextSize(13.5f); osdView.setTypeface(null, Typeface.BOLD);
         osdView.setPadding(dp(18), dp(9), dp(18), dp(9));
-        osdView.setBackground(pillBg(0xCC121218, 24, 0x44FFFFFF));
+        osdView.setBackground(pillBg(0xD810121A, 24, 0x44FFFFFF));
         osdView.setVisibility(View.GONE);
         root.addView(osdView, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
         setContentView(root);
+    }
+
+    private void buildGraphicalAudioBanner() {
+        audioBanner = new LinearLayout(this);
+        audioBanner.setOrientation(LinearLayout.HORIZONTAL);
+        audioBanner.setGravity(Gravity.CENTER_VERTICAL);
+        audioBanner.setPadding(dp(12), dp(10), dp(14), dp(10));
+        audioBanner.setBackground(pillBg(0xEE0D0F18, 22, 0x66FBBF24));
+        audioBanner.setElevation(dp(14));
+        audioBanner.setVisibility(View.GONE);
+        audioBanner.setOnClickListener(v -> { hideAudioBanner(); showSpatialAudioSheet(); });
+
+        bannerEmblem = new AudioEmblemView(this);
+        audioBanner.addView(bannerEmblem, new LinearLayout.LayoutParams(dp(42), dp(42)));
+
+        LinearLayout txtCol = new LinearLayout(this);
+        txtCol.setOrientation(LinearLayout.VERTICAL);
+        bannerTitle = new TextView(this);
+        bannerTitle.setTextColor(Color.WHITE);
+        bannerTitle.setTextSize(12.5f);
+        bannerTitle.setTypeface(null, Typeface.BOLD);
+        bannerTitle.setLetterSpacing(0.06f);
+        bannerTitle.setSingleLine(true);
+
+        bannerSub = new TextView(this);
+        bannerSub.setTextColor(0xCCFFFFFF);
+        bannerSub.setTextSize(11f);
+        bannerSub.setSingleLine(true);
+        bannerSub.setEllipsize(TextUtils.TruncateAt.END);
+        txtCol.addView(bannerTitle);
+        txtCol.addView(bannerSub);
+
+        LinearLayout.LayoutParams tcLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        tcLp.leftMargin = dp(11); tcLp.rightMargin = dp(8);
+        audioBanner.addView(txtCol, tcLp);
+
+        bannerTag = new TextView(this);
+        bannerTag.setText("ACTIVE");
+        bannerTag.setTextSize(9.5f);
+        bannerTag.setTypeface(null, Typeface.BOLD);
+        bannerTag.setPadding(dp(8), dp(3), dp(8), dp(3));
+        audioBanner.addView(bannerTag);
+
+        FrameLayout.LayoutParams bLp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+        bLp.topMargin = getStatusBarPx() + dp(12);
+        bLp.leftMargin = dp(16); bLp.rightMargin = dp(16);
+        audioBanner.setMinimumWidth(dp(260));
+        root.addView(audioBanner, bLp);
+    }
+
+    private void showGraphicalAudioBanner(int fxMode) {
+        if (inPipMode || audioBanner == null) return;
+        int safeMode = Math.max(0, Math.min(FX_TITLES.length - 1, fxMode));
+        int accent = FX_COLORS[safeMode];
+
+        bannerEmblem.setMode(safeMode, accent);
+        bannerTitle.setText(FX_TITLES[safeMode]);
+        bannerTitle.setTextColor(accent);
+
+        String codecSub = FX_DESCS[safeMode];
+        ExoPlayer ep = getPlayer();
+        if (ep != null && ep.getAudioFormat() != null) {
+            Format af = ep.getAudioFormat();
+            String mime = af.sampleMimeType != null ? af.sampleMimeType.replace("audio/", "").toUpperCase(Locale.ROOT) : "AUDIO";
+            if (mime.equals("EAC3-JOC")) mime = "E-AC3 ATMOS";
+            else if (mime.equals("EAC3")) mime = "DOLBY DIGITAL+";
+            else if (mime.equals("AC3")) mime = "DOLBY DIGITAL";
+            String sr = af.sampleRate > 0 ? ((af.sampleRate / 1000) + "kHz") : "";
+            String ch = af.channelCount >= 6 ? "5.1ch" : (af.channelCount > 0 ? af.channelCount + "ch" : "");
+            codecSub = mime + " " + sr + " " + ch + " • " + (safeMode == 0 ? "Bit-Perfect" : "DSP Active");
+        }
+        bannerSub.setText(codecSub.trim());
+
+        bannerTag.setText(safeMode == 0 ? "HI-RES" : "ON");
+        bannerTag.setTextColor(Color.BLACK);
+        bannerTag.setBackground(pillBg(accent, 10, 0));
+
+        GradientDrawable cardBg = new GradientDrawable();
+        cardBg.setColor(0xEE0C0E16);
+        cardBg.setCornerRadius(dp(22));
+        cardBg.setStroke(dp(1), (accent & 0x00FFFFFF) | 0x88000000);
+        audioBanner.setBackground(cardBg);
+
+        audioBanner.animate().cancel();
+        audioBanner.setVisibility(View.VISIBLE);
+        audioBanner.setAlpha(0f);
+        audioBanner.setTranslationY(-dp(70));
+        audioBanner.animate()
+                .alpha(1f)
+                .translationY(0f)
+                .setDuration(300)
+                .setInterpolator(new DecelerateInterpolator(2.0f))
+                .start();
+
+        handler.removeCallbacks(hideBannerRun);
+        handler.postDelayed(hideBannerRun, 3200);
+    }
+
+    private void hideAudioBanner() {
+        if (audioBanner == null || audioBanner.getVisibility() != View.VISIBLE) return;
+        audioBanner.animate()
+                .alpha(0f)
+                .translationY(-dp(60))
+                .setDuration(240)
+                .withEndAction(() -> audioBanner.setVisibility(View.GONE))
+                .start();
+    }
+
+    private void buildGlassBottomSheet() {
+        glassSheetBackdrop = new FrameLayout(this);
+        glassSheetBackdrop.setBackgroundColor(0x88000000);
+        glassSheetBackdrop.setVisibility(View.GONE);
+        glassSheetBackdrop.setOnClickListener(v -> closeGlassSheet());
+
+        glassSheetCard = new LinearLayout(this);
+        glassSheetCard.setOrientation(LinearLayout.VERTICAL);
+        glassSheetCard.setBackground(pillBg(0xF511131C, 24, 0x38FFFFFF));
+        glassSheetCard.setPadding(dp(16), dp(10), dp(16), dp(18));
+        glassSheetCard.setClickable(true);
+
+        View handle = new View(this);
+        handle.setBackground(pillBg(0x55FFFFFF, 4, 0));
+        LinearLayout.LayoutParams hLp = new LinearLayout.LayoutParams(dp(40), dp(4));
+        hLp.gravity = Gravity.CENTER_HORIZONTAL; hLp.bottomMargin = dp(10);
+        glassSheetCard.addView(handle, hLp);
+
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL); head.setGravity(Gravity.CENTER_VERTICAL);
+        glassSheetTitle = new TextView(this);
+        glassSheetTitle.setTextColor(Color.WHITE); glassSheetTitle.setTextSize(16f); glassSheetTitle.setTypeface(null, Typeface.BOLD);
+        TextView closeX = makePillBtn("✕", v -> closeGlassSheet());
+        head.addView(glassSheetTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        head.addView(closeX);
+        glassSheetCard.addView(head, new LinearLayout.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        ScrollView sv = new ScrollView(this);
+        sv.setVerticalScrollBarEnabled(false);
+        glassSheetBody = new LinearLayout(this);
+        glassSheetBody.setOrientation(LinearLayout.VERTICAL);
+        glassSheetBody.setPadding(0, dp(10), 0, dp(4));
+        sv.addView(glassSheetBody, new FrameLayout.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT));
+        LinearLayout.LayoutParams svLp = new LinearLayout.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT);
+        svLp.topMargin = dp(4);
+        glassSheetCard.addView(sv, svLp);
+
+        FrameLayout.LayoutParams cLp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        cLp.leftMargin = dp(12); cLp.rightMargin = dp(12); cLp.bottomMargin = dp(12);
+        glassSheetBackdrop.addView(glassSheetCard, cLp);
+        root.addView(glassSheetBackdrop, new FrameLayout.LayoutParams(-1, -1));
+    }
+
+    private void openGlassSheet(String title) {
+        glassSheetTitle.setText(title);
+        glassSheetBody.removeAllViews();
+        glassSheetBackdrop.setVisibility(View.VISIBLE);
+        glassSheetCard.setTranslationY(dp(80));
+        glassSheetCard.setAlpha(0f);
+        glassSheetCard.animate().translationY(0f).alpha(1f).setDuration(200).setInterpolator(new DecelerateInterpolator()).start();
+    }
+
+    private void closeGlassSheet() {
+        if (glassSheetBackdrop != null) glassSheetBackdrop.setVisibility(View.GONE);
     }
 
     private void buildVideoPlayerUI() {
         videoRoot = new FrameLayout(this);
         videoRoot.setBackgroundColor(Color.BLACK);
 
-        // 1. Zero-Copy Hardware Overlay SurfaceView (Default for 4K 60fps)
-        surfaceView = new SurfaceView(this);
-        videoRoot.addView(surfaceView, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
-
-        // 2. OpenGL ES 2.0 / GLSL Shader Surface (Swapped in seamlessly for Vivid P3 / HDR / 4K Sharpen)
-        glVideoView = new GLVideoView(this, surface -> {
-            if (!MainActivity.sharedAudioOnly && colorModeIdx > 0 && getPlayer() != null) {
-                getPlayer().setVideoSurface(surface);
-            }
-        });
-        glVideoView.setVisibility(View.GONE);
-        videoRoot.addView(glVideoView, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
-
+        // Single dedicated Surface Host (eliminates SurfaceView <-> GLSurfaceView Z-order freeze!)
+        surfaceHost = new FrameLayout(this);
+        surfaceHost.setBackgroundColor(Color.BLACK);
+        videoRoot.addView(surfaceHost, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
         videoRoot.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> updateVideoTransform());
 
-        // 3. Native SubtitleView
+        // Native SubtitleView
         subtitleView = new SubtitleView(this);
         subtitleView.setUserDefaultStyle();
         subtitleView.setFractionalTextSize(subSizeFraction);
@@ -563,26 +1124,27 @@ public class NativePlayerActivity extends Activity implements MainActivity.Playe
         subLp.bottomMargin = dp(24);
         videoRoot.addView(subtitleView, subLp);
 
-        // 4. Buffering Spinner
+        // Buffering Spinner
         loadingSpinner = new ProgressBar(this);
         loadingSpinner.setVisibility(View.GONE);
         videoRoot.addView(loadingSpinner, new FrameLayout.LayoutParams(dp(44), dp(44), Gravity.CENTER));
 
-        // 5. Glass Overlay
+        // Modern Glass Video Overlay
         videoOverlay = new FrameLayout(this);
         videoOverlay.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[]{0xBB000000, 0x10000000, 0x14000000, 0xCC000000}));
+                new int[]{0xC4000000, 0x0C000000, 0x10000000, 0xD2000000}));
 
         LinearLayout topBar = new LinearLayout(this);
         topBar.setOrientation(LinearLayout.HORIZONTAL);
         topBar.setGravity(Gravity.CENTER_VERTICAL);
         topBar.setPadding(dp(12), dp(14), dp(12), dp(10));
 
-        topBar.addView(makePillBtn("←", v -> minimizeAndKeepPlaying()));
+        VectorIconView backBtn = makeGlassIconBtn(IC_BACK, 36, 0.48f, 0x660B0C12, 0x33FFFFFF, v -> minimizeAndKeepPlaying());
+        topBar.addView(backBtn, new LinearLayout.LayoutParams(dp(36), dp(36)));
 
         LinearLayout segWrap = new LinearLayout(this);
         segWrap.setOrientation(LinearLayout.HORIZONTAL);
-        segWrap.setBackground(pillBg(0x88000000, 20, 0x33FFFFFF));
+        segWrap.setBackground(pillBg(0x880B0C12, 20, 0x33FFFFFF));
         segWrap.setPadding(dp(2), dp(2), dp(2), dp(2));
         LinearLayout.LayoutParams segLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         segLp.leftMargin = dp(8);
@@ -598,32 +1160,41 @@ public class NativePlayerActivity extends Activity implements MainActivity.Playe
         tLp.leftMargin = dp(10); tLp.rightMargin = dp(6);
         topBar.addView(vTitleView, tLp);
 
-        addRowGap(topBar, makePillBtn("♫ Audio", v -> showAudioTrackDialog()));
+        addRowGap(topBar, makePillBtn("Audio", v -> showAudioTrackDialog()));
         addRowGap(topBar, makePillBtn("CC", v -> showSubtitleDialog()));
-        vSpatialBtn = makePillBtn("3D", v -> showSpatialAudioDialog());
+        vSpatialBtn = makePillBtn("Atmos", v -> showSpatialAudioSheet());
         addRowGap(topBar, vSpatialBtn);
-        addRowGap(topBar, makePillBtn("GLSL", v -> showColorModeDialog()));
-        addRowGap(topBar, makePillBtn("⧉", v -> triggerPiP()));
-        addRowGap(topBar, makePillBtn("⚙", v -> showMoreMenuDialog()));
+        vGlslBtn = makePillBtn("Color", v -> showColorModeSheet());
+        addRowGap(topBar, vGlslBtn);
+        VectorIconView pipBtn = makeGlassIconBtn(IC_PIP, 34, 0.56f, 0x660B0C12, 0x33FFFFFF, v -> triggerPiP());
+        addRowGapSize(topBar, pipBtn, 34);
+        VectorIconView gearBtn = makeGlassIconBtn(IC_SETTINGS, 34, 0.54f, 0x660B0C12, 0x33FFFFFF, v -> showMoreMenuDialog());
+        addRowGapSize(topBar, gearBtn, 34);
         videoOverlay.addView(topBar, new FrameLayout.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP));
 
-        TextView lockBtn = makePillBtn("🔒", v -> lockScreen());
+        // Left Lock Glass Icon
+        VectorIconView lockBtn = makeGlassIconBtn(IC_LOCK, 42, 0.48f, 0x660B0C12, 0x38FFFFFF, v -> lockScreen());
         FrameLayout.LayoutParams lockLp = new FrameLayout.LayoutParams(dp(42), dp(42), Gravity.START | Gravity.CENTER_VERTICAL);
         lockLp.leftMargin = dp(14);
         videoOverlay.addView(lockBtn, lockLp);
 
+        // PREMIUM MODERN HERO CENTER CONTROLS (Prev • Hero Glass Play/Pause • Next)
         LinearLayout centerRow = new LinearLayout(this);
         centerRow.setOrientation(LinearLayout.HORIZONTAL); centerRow.setGravity(Gravity.CENTER);
-        Button prevBtn = makeCircleBtn("⏮", 46, v -> MainActivity.sendServiceCmd(this, "prev"));
-        vPlayPauseBtn = makeCircleBtn("⏸", 62, v -> MainActivity.sendServiceCmd(this, "toggle"));
-        Button nextBtn = makeCircleBtn("⏭", 46, v -> MainActivity.sendServiceCmd(this, "next"));
-        LinearLayout.LayoutParams midLp = new LinearLayout.LayoutParams(dp(62), dp(62));
-        midLp.leftMargin = dp(24); midLp.rightMargin = dp(24);
-        centerRow.addView(prevBtn, new LinearLayout.LayoutParams(dp(46), dp(46)));
+
+        VectorIconView prevBtn = makeGlassIconBtn(IC_PREV, 48, 0.46f, 0x550B0C12, 0x38FFFFFF, v -> MainActivity.sendServiceCmd(this, "prev"));
+        vPlayPauseBtn = makeGlassIconBtn(IC_PAUSE, 68, 0.48f, 0x770B0C14, 0x66FFFFFF, v -> MainActivity.sendServiceCmd(this, "toggle"));
+        vPlayPauseBtn.setElevation(dp(10));
+        VectorIconView nextBtn = makeGlassIconBtn(IC_NEXT, 48, 0.46f, 0x550B0C12, 0x38FFFFFF, v -> MainActivity.sendServiceCmd(this, "next"));
+
+        LinearLayout.LayoutParams midLp = new LinearLayout.LayoutParams(dp(68), dp(68));
+        midLp.leftMargin = dp(28); midLp.rightMargin = dp(28);
+        centerRow.addView(prevBtn, new LinearLayout.LayoutParams(dp(48), dp(48)));
         centerRow.addView(vPlayPauseBtn, midLp);
-        centerRow.addView(nextBtn, new LinearLayout.LayoutParams(dp(46), dp(46)));
+        centerRow.addView(nextBtn, new LinearLayout.LayoutParams(dp(48), dp(48)));
         videoOverlay.addView(centerRow, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
 
+        // Bottom Controls
         LinearLayout bottomWrap = new LinearLayout(this);
         bottomWrap.setOrientation(LinearLayout.VERTICAL);
         bottomWrap.setPadding(dp(14), dp(8), dp(14), dp(14));
@@ -649,10 +1220,11 @@ public class NativePlayerActivity extends Activity implements MainActivity.Playe
         vDecoderBtn = makePillBtn("HW+", v -> toggleDecoderMode());
         vSpeedBtn = makePillBtn("1x", v -> showSpeedDialog());
         vFitBtn = makePillBtn("Fit", v -> cycleFitMode());
+        VectorIconView rotBtn = makeGlassIconBtn(IC_ROTATE, 34, 0.52f, 0x660B0C12, 0x33FFFFFF, v -> toggleOrientation());
         addRowGap(metaRow, vDecoderBtn);
         addRowGap(metaRow, vSpeedBtn);
         addRowGap(metaRow, vFitBtn);
-        addRowGap(metaRow, makePillBtn("↻", v -> toggleOrientation()));
+        addRowGapSize(metaRow, rotBtn, 34);
         bottomWrap.addView(metaRow);
 
         vSeekBar = new SeekBar(this);
@@ -687,9 +1259,9 @@ public class NativePlayerActivity extends Activity implements MainActivity.Playe
         videoRoot.addView(volHud, makeHudLp(Gravity.END));
 
         unlockBtn = new TextView(this);
-        unlockBtn.setText("🔒 Double-Tap to Unlock");
+        unlockBtn.setText("Double-Tap to Unlock");
         unlockBtn.setTextColor(Color.WHITE); unlockBtn.setTextSize(12.5f); unlockBtn.setTypeface(null, Typeface.BOLD);
-        unlockBtn.setPadding(dp(14), dp(10), dp(14), dp(10));
+        unlockBtn.setPadding(dp(16), dp(10), dp(16), dp(10));
         unlockBtn.setBackground(pillBg(0xDD121218, 24, 0x55FFFFFF));
         unlockBtn.setVisibility(View.GONE);
         unlockBtn.setOnClickListener(v -> handleUnlockTap());
@@ -701,7 +1273,7 @@ public class NativePlayerActivity extends Activity implements MainActivity.Playe
     }
 
     // =========================================================================
-    // STUDIO MUSIC PORTRAIT INTERFACE + SYNCED LYRICS VIEW
+    // STUDIO MUSIC PORTRAIT INTERFACE (VECTOR ICONS + SYNCED LYRICS)
     // =========================================================================
     private void buildStudioMusicUI() {
         amRoot = new LinearLayout(this);
@@ -711,9 +1283,8 @@ public class NativePlayerActivity extends Activity implements MainActivity.Playe
         amRoot.setVisibility(View.GONE);
 
         FrameLayout topHandleRow = new FrameLayout(this);
-        TextView minBtn = makePillBtn("⌄", v -> minimizeAndKeepPlaying());
-        minBtn.setBackground(pillBg(0x33FFFFFF, 18, 0));
-        topHandleRow.addView(minBtn, new FrameLayout.LayoutParams(dp(36), dp(32), Gravity.START | Gravity.CENTER_VERTICAL));
+        VectorIconView minBtn = makeGlassIconBtn(IC_MINIMIZE, 34, 0.50f, 0x30FFFFFF, 0, v -> minimizeAndKeepPlaying());
+        topHandleRow.addView(minBtn, new FrameLayout.LayoutParams(dp(34), dp(34), Gravity.START | Gravity.CENTER_VERTICAL));
 
         View handlePill = new View(this);
         handlePill.setBackground(pillBg(0x55FFFFFF, 4, 0));
@@ -760,9 +1331,8 @@ public class NativePlayerActivity extends Activity implements MainActivity.Playe
         amBigArtist.setTextColor(0xBBFFFFFF); amBigArtist.setTextSize(15.5f); amBigArtist.setSingleLine(true); amBigArtist.setEllipsize(TextUtils.TruncateAt.END);
         textCol.addView(amBigTitle); textCol.addView(amBigArtist);
 
-        TextView moreAm1 = makeIconTxt("•••", 16f, v -> showMoreMenuDialog());
+        TextView moreAm1 = makePillBtn("•••", v -> showMoreMenuDialog());
         moreAm1.setBackground(pillBg(0x28FFFFFF, 18, 0));
-        moreAm1.setPadding(dp(10), dp(6), dp(10), dp(6));
 
         titleRow.addView(textCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         addRowGap(titleRow, moreAm1);
@@ -850,35 +1420,37 @@ public class NativePlayerActivity extends Activity implements MainActivity.Playe
         amQualityBadge = new TextView(this);
         amQualityBadge.setText("∿ Lossless");
         amQualityBadge.setTextColor(0xEEFFFFFF); amQualityBadge.setTextSize(11.5f); amQualityBadge.setTypeface(null, Typeface.BOLD);
-        amQualityBadge.setPadding(dp(10), dp(3), dp(10), dp(3));
-        amQualityBadge.setBackground(pillBg(0x28FFFFFF, 8, 0x22FFFFFF));
-        amQualityBadge.setOnClickListener(v -> showSpatialAudioDialog());
+        amQualityBadge.setPadding(dp(11), dp(4), dp(11), dp(4));
+        amQualityBadge.setBackground(pillBg(0x28FFFFFF, 10, 0x33FFFFFF));
+        amQualityBadge.setOnClickListener(v -> showSpatialAudioSheet());
 
         timeBadgeRow.addView(amTimeCur, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.START | Gravity.CENTER_VERTICAL));
         timeBadgeRow.addView(amQualityBadge, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
         timeBadgeRow.addView(amTimeRem, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.END | Gravity.CENTER_VERTICAL));
         amRoot.addView(timeBadgeRow, new LinearLayout.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT));
 
+        // Crisp Pure-White Vector Transport Controls (Prev • Play/Pause • Next)
         LinearLayout transRow = new LinearLayout(this);
         transRow.setOrientation(LinearLayout.HORIZONTAL); transRow.setGravity(Gravity.CENTER);
         transRow.setPadding(0, dp(6), 0, dp(14));
 
-        Button amPrev = makeStudioTransBtn("⏮", 28f, v -> MainActivity.sendServiceCmd(this, "prev"));
-        amPlayPauseBtn = makeStudioTransBtn("⏸", 40f, v -> MainActivity.sendServiceCmd(this, "toggle"));
-        Button amNext = makeStudioTransBtn("⏭", 28f, v -> MainActivity.sendServiceCmd(this, "next"));
-        LinearLayout.LayoutParams midTr = new LinearLayout.LayoutParams(dp(76), dp(62));
-        midTr.leftMargin = dp(24); midTr.rightMargin = dp(24);
-        transRow.addView(amPrev, new LinearLayout.LayoutParams(dp(60), dp(54)));
+        VectorIconView amPrev = makeGlassIconBtn(IC_PREV, 54, 0.54f, 0, 0, v -> MainActivity.sendServiceCmd(this, "prev"));
+        amPlayPauseBtn = makeGlassIconBtn(IC_PAUSE, 68, 0.62f, 0x24FFFFFF, 0x33FFFFFF, v -> MainActivity.sendServiceCmd(this, "toggle"));
+        VectorIconView amNext = makeGlassIconBtn(IC_NEXT, 54, 0.54f, 0, 0, v -> MainActivity.sendServiceCmd(this, "next"));
+        LinearLayout.LayoutParams midTr = new LinearLayout.LayoutParams(dp(68), dp(68));
+        midTr.leftMargin = dp(28); midTr.rightMargin = dp(28);
+        transRow.addView(amPrev, new LinearLayout.LayoutParams(dp(54), dp(54)));
         transRow.addView(amPlayPauseBtn, midTr);
-        transRow.addView(amNext, new LinearLayout.LayoutParams(dp(60), dp(54)));
+        transRow.addView(amNext, new LinearLayout.LayoutParams(dp(54), dp(54)));
         amRoot.addView(transRow, new LinearLayout.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         LinearLayout volRow = new LinearLayout(this);
         volRow.setOrientation(LinearLayout.HORIZONTAL); volRow.setGravity(Gravity.CENTER_VERTICAL);
         volRow.setPadding(0, dp(2), 0, dp(14));
 
-        TextView vLow = makeIconTxt("🔈", 14f, v -> applyVolumeLevel(0));
-        TextView vHigh = makeIconTxt("🔊", 15f, v -> applyVolumeLevel(100));
+        VectorIconView vLow = makeGlassIconBtn(IC_VOL_LOW, 26, 0.72f, 0, 0, v -> applyVolumeLevel(0));
+        VectorIconView vHigh = makeGlassIconBtn(IC_VOL_HIGH, 26, 0.78f, 0, 0, v -> applyVolumeLevel(100));
+        vLow.setIconColor(0xAAFFFFFF); vHigh.setIconColor(0xCCFFFFFF);
         amVolBar = new SeekBar(this);
         amVolBar.setMax(150);
         amVolBar.setProgress(Math.min(150, volPct));
@@ -891,14 +1463,16 @@ public class NativePlayerActivity extends Activity implements MainActivity.Playe
         });
         LinearLayout.LayoutParams vbLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         vbLp.leftMargin = dp(8); vbLp.rightMargin = dp(8);
-        volRow.addView(vLow); volRow.addView(amVolBar, vbLp); volRow.addView(vHigh);
+        volRow.addView(vLow, new LinearLayout.LayoutParams(dp(26), dp(26)));
+        volRow.addView(amVolBar, vbLp);
+        volRow.addView(vHigh, new LinearLayout.LayoutParams(dp(26), dp(26)));
         amRoot.addView(volRow, new LinearLayout.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         LinearLayout botRow = new LinearLayout(this);
         botRow.setOrientation(LinearLayout.HORIZONTAL); botRow.setGravity(Gravity.CENTER);
-        amLyricsTabBtn = makeFooterBtn("❝", v -> toggleLyricsView());
-        amSpatialTabBtn = makeFooterBtn("◎", v -> showSpatialAudioDialog());
-        TextView queueTabBtn = makeFooterBtn("☰", v -> showQueueDialog());
+        amLyricsTabBtn = makeGlassIconBtn(IC_LYRICS, 44, 0.52f, 0, 0, v -> toggleLyricsView());
+        amSpatialTabBtn = makeGlassIconBtn(IC_SPATIAL, 44, 0.56f, 0, 0, v -> showSpatialAudioSheet());
+        VectorIconView queueTabBtn = makeGlassIconBtn(IC_QUEUE, 44, 0.52f, 0, 0, v -> showQueueDialog());
         botRow.addView(wrapWeight(amLyricsTabBtn));
         botRow.addView(wrapWeight(amSpatialTabBtn));
         botRow.addView(wrapWeight(queueTabBtn));
@@ -914,41 +1488,16 @@ public class NativePlayerActivity extends Activity implements MainActivity.Playe
         return f;
     }
 
-    private TextView makeFooterBtn(String sym, View.OnClickListener click) {
-        TextView tv = new TextView(this);
-        tv.setText(sym); tv.setTextColor(0xDDFFFFFF); tv.setTextSize(20f);
-        tv.setGravity(Gravity.CENTER); tv.setOnClickListener(click);
-        return tv;
-    }
-
-    private Button makeStudioTransBtn(String sym, float sp, View.OnClickListener click) {
-        Button b = new Button(this);
-        b.setText(sym); b.setTextColor(Color.WHITE); b.setTextSize(sp);
-        b.setGravity(Gravity.CENTER); b.setBackgroundColor(Color.TRANSPARENT); b.setPadding(0, 0, 0, 0);
-        b.setOnClickListener(click);
-        return b;
-    }
-
-    private TextView makeIconTxt(String txt, float sp, View.OnClickListener click) {
-        TextView tv = new TextView(this);
-        tv.setText(txt); tv.setTextColor(0xCCFFFFFF); tv.setTextSize(sp);
-        tv.setGravity(Gravity.CENTER); tv.setOnClickListener(click);
-        return tv;
-    }
-
     private void addRowGap(LinearLayout parent, View child) {
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.leftMargin = dp(6);
         parent.addView(child, lp);
     }
 
-    private Button makeCircleBtn(String icon, int sizeDp, View.OnClickListener click) {
-        Button b = new Button(this);
-        b.setText(icon); b.setTextColor(Color.WHITE); b.setTextSize(sizeDp > 50 ? 22f : 16f);
-        b.setGravity(Gravity.CENTER); b.setPadding(0, 0, 0, 0);
-        b.setBackground(pillBg(0x77000000, sizeDp / 2, 0x33FFFFFF));
-        b.setOnClickListener(click);
-        return b;
+    private void addRowGapSize(LinearLayout parent, View child, int sizeDp) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp));
+        lp.leftMargin = dp(6);
+        parent.addView(child, lp);
     }
 
     private FrameLayout.LayoutParams makeHudLp(int grav) {
@@ -1010,39 +1559,74 @@ public class NativePlayerActivity extends Activity implements MainActivity.Playe
     }
 
     // =========================================================================
-    // ZERO-COPY SURFACEVIEW <-> OPENGL ES 2.0 / GLSL SHADER SWITCHING
+    // SINGLE DYNAMIC SURFACE HOST (ZERO-FREEZE SURFACEVIEW <-> GLSL SWITCHING!)
     // =========================================================================
-    private void attachVideoOutputSurface() {
+    private void clearMountedSurface(ExoPlayer ep) {
+        if (ep != null) {
+            try { ep.clearVideoSurface(); } catch (Exception ignored) {}
+        }
+        if (glVideoView != null) {
+            try { glVideoView.onPause(); } catch (Exception ignored) {}
+            glVideoView.releaseResources();
+            glVideoView = null;
+        }
+        surfaceView = null;
+        if (surfaceHost != null) surfaceHost.removeAllViews();
+    }
+
+    private void attachVideoOutputSurface(boolean flushKeyframe) {
         ExoPlayer ep = getPlayer();
-        if (ep == null) return;
+        if (ep == null || surfaceHost == null) return;
         try {
             if (MainActivity.sharedAudioOnly) {
-                ep.clearVideoSurface();
-                surfaceView.setVisibility(View.GONE);
-                glVideoView.setVisibility(View.GONE);
+                clearMountedSurface(ep);
                 return;
             }
             if (colorModeIdx == 0) {
-                glVideoView.setVisibility(View.GONE);
-                surfaceView.setVisibility(View.VISIBLE);
+                // Standard 0-Copy Hardware SurfaceView
+                if (surfaceView != null && glVideoView == null) {
+                    ep.setVideoSurfaceView(surfaceView);
+                    updateVideoTransform();
+                    return;
+                }
+                clearMountedSurface(ep);
+                surfaceView = new SurfaceView(this);
+                surfaceHost.addView(surfaceView, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
                 ep.setVideoSurfaceView(surfaceView);
+                updateVideoTransform();
+                if (flushKeyframe) kickDecoderFrame(ep);
             } else {
-                ep.clearVideoSurfaceView(surfaceView);
-                surfaceView.setVisibility(View.GONE);
-                glVideoView.setVisibility(View.VISIBLE);
-                glVideoView.setShaderMode(colorModeIdx);
-                glVideoView.setVideoResolution(MainActivity.sharedVideoW, MainActivity.sharedVideoH);
-                Surface glSurf = glVideoView.getVideoSurface();
-                if (glSurf != null) ep.setVideoSurface(glSurf);
+                // OpenGL ES 2.0 / Pure-Float GLSL Shader View
+                if (glVideoView != null) {
+                    // Instant 0ms GPU uniform swap! No surface recreation, zero stutter!
+                    glVideoView.setShaderMode(colorModeIdx);
+                    glVideoView.setVideoResolution(MainActivity.sharedVideoW, MainActivity.sharedVideoH);
+                    Surface s = glVideoView.getVideoSurface();
+                    if (s != null) ep.setVideoSurface(s);
+                    updateVideoTransform();
+                    return;
+                }
+                clearMountedSurface(ep);
+                glVideoView = new GLVideoView(this, colorModeIdx, MainActivity.sharedVideoW, MainActivity.sharedVideoH, surface -> {
+                    ExoPlayer cur = getPlayer();
+                    if (!MainActivity.sharedAudioOnly && colorModeIdx > 0 && cur != null && surface != null && surface.isValid()) {
+                        cur.setVideoSurface(surface);
+                        kickDecoderFrame(cur);
+                    }
+                });
+                surfaceHost.addView(glVideoView, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
+                glVideoView.onResume();
+                updateVideoTransform();
             }
-            updateVideoTransform();
         } catch (Exception ignored) {}
     }
 
-    private void detachVideoOutputSurface() {
-        ExoPlayer ep = getPlayer();
+    private void kickDecoderFrame(ExoPlayer ep) {
         if (ep == null) return;
-        try { ep.clearVideoSurface(); } catch (Exception ignored) {}
+        try {
+            long pos = ep.getCurrentPosition();
+            if (pos > 0) ep.seekTo(pos);
+        } catch (Exception ignored) {}
     }
 
     private void updateVideoTransform() {
@@ -1065,8 +1649,9 @@ public class NativePlayerActivity extends Activity implements MainActivity.Playe
         }
 
         View activeSurface = (colorModeIdx == 0) ? surfaceView : glVideoView;
+        if (activeSurface == null) return;
         FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) activeSurface.getLayoutParams();
-        if (lp.width != targetW || lp.height != targetH) {
+        if (lp != null && (lp.width != targetW || lp.height != targetH)) {
             lp.width = targetW; lp.height = targetH; lp.gravity = Gravity.CENTER;
             activeSurface.setLayoutParams(lp);
         }
@@ -1075,44 +1660,135 @@ public class NativePlayerActivity extends Activity implements MainActivity.Playe
     }
 
     // =========================================================================
-    // ONLINE SUBTITLE DOWNLOADER (OPENSUBTITLES V1 REST API + FONT SIZE)
+    // MODERN GLASS SHEETS: AUDIO ENHANCEMENT & GLSL COLOR SHADERS
+    // =========================================================================
+    private void showSpatialAudioSheet() {
+        openGlassSheet("Audio Enhancement & Dolby Experience");
+        for (int i = 0; i < FX_TITLES.length; i++) {
+            final int modeIdx = i;
+            boolean active = (MainActivity.sharedFxMode == i);
+            int accent = FX_COLORS[i];
+
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(dp(12), dp(11), dp(14), dp(11));
+            row.setBackground(pillBg(active ? ((accent & 0x00FFFFFF) | 0x24000000) : 0x12FFFFFF, 16, active ? accent : 0x18FFFFFF));
+            row.setOnClickListener(v -> {
+                MainActivity.sharedFxMode = modeIdx;
+                MainActivity.MediaPlaybackService svc = MainActivity.getService();
+                if (svc != null) svc.applyAudioEffects();
+                closeGlassSheet();
+                refreshAllUI();
+                showGraphicalAudioBanner(modeIdx);
+            });
+
+            AudioEmblemView emb = new AudioEmblemView(this);
+            emb.setMode(i, accent);
+            row.addView(emb, new LinearLayout.LayoutParams(dp(40), dp(40)));
+
+            LinearLayout col = new LinearLayout(this);
+            col.setOrientation(LinearLayout.VERTICAL);
+            TextView t1 = new TextView(this);
+            t1.setText(FX_TITLES[i]); t1.setTextColor(active ? accent : Color.WHITE); t1.setTextSize(13.5f); t1.setTypeface(null, Typeface.BOLD);
+            TextView t2 = new TextView(this);
+            t2.setText(FX_DESCS[i]); t2.setTextColor(0xAAFFFFFF); t2.setTextSize(11.5f);
+            col.addView(t1); col.addView(t2);
+            LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            cLp.leftMargin = dp(12);
+            row.addView(col, cLp);
+
+            if (active) {
+                TextView chk = new TextView(this);
+                chk.setText("ACTIVE"); chk.setTextColor(Color.BLACK); chk.setTextSize(9.5f); chk.setTypeface(null, Typeface.BOLD);
+                chk.setPadding(dp(8), dp(3), dp(8), dp(3)); chk.setBackground(pillBg(accent, 10, 0));
+                row.addView(chk);
+            }
+
+            LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT);
+            rLp.bottomMargin = dp(8);
+            glassSheetBody.addView(row, rLp);
+        }
+
+        TextView sysBtn = makePillBtn("Open Phone System Dolby Atmos / Sound Settings", v -> {
+            closeGlassSheet();
+            try { startActivity(new Intent(Settings.ACTION_SOUND_SETTINGS)); } catch (Exception ignored) {}
+        });
+        sysBtn.setPadding(dp(14), dp(12), dp(14), dp(12));
+        sysBtn.setBackground(pillBg(0x22FFFFFF, 16, 0x33FFFFFF));
+        glassSheetBody.addView(sysBtn, new LinearLayout.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT));
+    }
+
+    private void showColorModeSheet() {
+        openGlassSheet("OpenGL / GLSL Picture Enhancement");
+        for (int i = 0; i < COLOR_NAMES.length; i++) {
+            final int idx = i;
+            boolean active = (colorModeIdx == i);
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(dp(14), dp(11), dp(14), dp(11));
+            row.setBackground(pillBg(active ? 0x30FF0033 : 0x12FFFFFF, 16, active ? 0xFFFF0033 : 0x18FFFFFF));
+            row.setOnClickListener(v -> {
+                boolean surfaceChanged = (colorModeIdx == 0) != (idx == 0);
+                colorModeIdx = idx;
+                closeGlassSheet();
+                attachVideoOutputSurface(surfaceChanged);
+                refreshAllUI();
+                showOsd("Picture: " + COLOR_NAMES[idx]);
+            });
+
+            LinearLayout col = new LinearLayout(this);
+            col.setOrientation(LinearLayout.VERTICAL);
+            TextView t1 = new TextView(this);
+            t1.setText(COLOR_NAMES[i]); t1.setTextColor(active ? 0xFFFF4D6D : Color.WHITE); t1.setTextSize(13.5f); t1.setTypeface(null, Typeface.BOLD);
+            TextView t2 = new TextView(this);
+            t2.setText(COLOR_DESCS[i]); t2.setTextColor(0xAAFFFFFF); t2.setTextSize(11.5f);
+            col.addView(t1); col.addView(t2);
+            row.addView(col, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+            if (active) {
+                TextView chk = new TextView(this);
+                chk.setText("ON"); chk.setTextColor(Color.WHITE); chk.setTextSize(10f); chk.setTypeface(null, Typeface.BOLD);
+                chk.setPadding(dp(9), dp(3), dp(9), dp(3)); chk.setBackground(pillBg(0xFFFF0033, 10, 0));
+                row.addView(chk);
+            }
+
+            LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT);
+            rLp.bottomMargin = dp(7);
+            glassSheetBody.addView(row, rLp);
+        }
+    }
+
+    // =========================================================================
+    // ONLINE SUBTITLE DOWNLOADER (OPENSUBTITLES V1 REST API) & SYNCED LYRICS
     // =========================================================================
     private void showOnlineSubtitleDownloader() {
         LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(18), dp(10), dp(18), dp(4));
-
+        box.setOrientation(LinearLayout.VERTICAL); box.setPadding(dp(18), dp(10), dp(18), dp(4));
         EditText queryEd = new EditText(this);
         queryEd.setText(cleanTitleForSearch(MainActivity.sharedTitle));
-        queryEd.setHint("Movie / Show Name (e.g. Bahubali)");
-        queryEd.setTextColor(Color.WHITE);
-        queryEd.setHintTextColor(0xFF9CA3AF);
+        queryEd.setHint("Movie / Show Name"); queryEd.setTextColor(Color.WHITE); queryEd.setHintTextColor(0xFF9CA3AF);
         box.addView(queryEd);
-
         EditText keyEd = new EditText(this);
         keyEd.setText(MainActivity.sharedOpenSubApiKey);
-        keyEd.setHint("Free OpenSubtitles.com API Key (optional if saved)");
-        keyEd.setTextColor(Color.WHITE);
-        keyEd.setHintTextColor(0xFF9CA3AF);
+        keyEd.setHint("Free OpenSubtitles.com API Key"); keyEd.setTextColor(Color.WHITE); keyEd.setHintTextColor(0xFF9CA3AF);
         box.addView(keyEd);
 
         new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
                 .setTitle("Download Online Subtitles")
                 .setView(box)
                 .setPositiveButton("Hindi + English", (d, w) -> {
-                    String q = queryEd.getText().toString().trim();
-                    String k = keyEd.getText().toString().trim();
+                    String q = queryEd.getText().toString().trim(), k = keyEd.getText().toString().trim();
                     if (!k.isEmpty()) MainActivity.sharedOpenSubApiKey = k;
                     searchOpenSubtitlesAsync(q, "hi,en");
                 })
                 .setNeutralButton("Hindi Only", (d, w) -> {
-                    String q = queryEd.getText().toString().trim();
-                    String k = keyEd.getText().toString().trim();
+                    String q = queryEd.getText().toString().trim(), k = keyEd.getText().toString().trim();
                     if (!k.isEmpty()) MainActivity.sharedOpenSubApiKey = k;
                     searchOpenSubtitlesAsync(q, "hi");
                 })
-                .setNegativeButton("Cancel", null)
-                .show();
+                .setNegativeButton("Cancel", null).show();
     }
 
     private void searchOpenSubtitlesAsync(String query, String langs) {
@@ -1120,7 +1796,7 @@ public class NativePlayerActivity extends Activity implements MainActivity.Playe
         if (MainActivity.sharedOpenSubApiKey == null || MainActivity.sharedOpenSubApiKey.isEmpty()) {
             new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
                     .setTitle("Free OpenSubtitles API Key Needed")
-                    .setMessage("OpenSubtitles requires a free personal API Key:\n\n1. Create a free account at opensubtitles.com\n2. Go to Profile → API Consumers → Create Key\n3. Paste it in Settings → General → OpenSubtitles API Key (or in the search box).")
+                    .setMessage("1. Create a free account at opensubtitles.com\n2. Go to Profile → API Consumers → Create Key\n3. Paste it in Settings → General → OpenSubtitles API Key.")
                     .setPositiveButton("OK", null).show();
             return;
         }
@@ -1134,7 +1810,7 @@ public class NativePlayerActivity extends Activity implements MainActivity.Playe
                         + URLEncoder.encode(query, "UTF-8") + "&languages=" + URLEncoder.encode(langs, "UTF-8");
                 HttpURLConnection c = (HttpURLConnection) new URL(u).openConnection();
                 c.setRequestProperty("Api-Key", MainActivity.sharedOpenSubApiKey);
-                c.setRequestProperty("User-Agent", "CineGlassPro v16.0");
+                c.setRequestProperty("User-Agent", "CineGlassPro v17.0");
                 c.setRequestProperty("Accept", "application/json");
                 c.setConnectTimeout(8000); c.setReadTimeout(8000);
                 int code = c.getResponseCode();
@@ -1156,18 +1832,15 @@ public class NativePlayerActivity extends Activity implements MainActivity.Playe
                             if (fid > 0) { labels.add("[" + lg + "] " + fn); fileIds.add(fid); }
                         }
                     }
-                } else {
-                    errMsg = "OpenSubtitles HTTP " + code + " (check API Key)";
-                }
+                } else errMsg = "OpenSubtitles HTTP " + code;
                 c.disconnect();
             } catch (Exception e) { errMsg = "Network error: " + e.getMessage(); }
-
             final String fErr = errMsg;
             runOnUiThread(() -> {
                 if (fErr != null) { Toast.makeText(this, fErr, Toast.LENGTH_LONG).show(); return; }
-                if (labels.isEmpty()) { showOsd("No subtitles found for \"" + query + "\""); return; }
+                if (labels.isEmpty()) { showOsd("No subtitles found"); return; }
                 new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-                        .setTitle("Select Subtitle to Download")
+                        .setTitle("Select Subtitle")
                         .setItems(labels.toArray(new String[0]), (d, which) -> downloadOpenSubtitleFile(fileIds.get(which), labels.get(which)))
                         .setNegativeButton("Cancel", null).show();
             });
@@ -1177,18 +1850,15 @@ public class NativePlayerActivity extends Activity implements MainActivity.Playe
     private void downloadOpenSubtitleFile(int fileId, String label) {
         showOsd("Downloading subtitle...");
         new Thread(() -> {
-            File savedFile = null;
-            String err = null;
+            File savedFile = null; String err = null;
             try {
                 HttpURLConnection c = (HttpURLConnection) new URL("https://api.opensubtitles.com/api/v1/download").openConnection();
-                c.setRequestMethod("POST");
-                c.setDoOutput(true);
+                c.setRequestMethod("POST"); c.setDoOutput(true);
                 c.setRequestProperty("Api-Key", MainActivity.sharedOpenSubApiKey);
-                c.setRequestProperty("User-Agent", "CineGlassPro v16.0");
+                c.setRequestProperty("User-Agent", "CineGlassPro v17.0");
                 c.setRequestProperty("Content-Type", "application/json");
                 c.setRequestProperty("Accept", "application/json");
-                String body = "{\"file_id\":" + fileId + "}";
-                try (OutputStream os = c.getOutputStream()) { os.write(body.getBytes("UTF-8")); }
+                try (OutputStream os = c.getOutputStream()) { os.write(("{\"file_id\":" + fileId + "}").getBytes("UTF-8")); }
                 if (c.getResponseCode() == 200) {
                     BufferedReader br = new BufferedReader(new InputStreamReader(c.getInputStream(), "UTF-8"));
                     StringBuilder sb = new StringBuilder(); String ln;
@@ -1205,15 +1875,12 @@ public class NativePlayerActivity extends Activity implements MainActivity.Playe
                             byte[] buf = new byte[8192]; int n;
                             while ((n = is.read(buf)) > 0) fos.write(buf, 0, n);
                         }
-                        dl.disconnect();
-                        savedFile = outF;
+                        dl.disconnect(); savedFile = outF;
                     }
-                } else { err = "Download HTTP " + c.getResponseCode(); }
+                } else err = "Download HTTP " + c.getResponseCode();
                 c.disconnect();
             } catch (Exception e) { err = e.getMessage(); }
-
-            final File fOut = savedFile;
-            final String fErr = err;
+            final File fOut = savedFile; final String fErr = err;
             runOnUiThread(() -> {
                 if (fOut != null && fOut.exists()) {
                     MainActivity.sharedExtSubUri = Uri.fromFile(fOut);
@@ -1223,25 +1890,18 @@ public class NativePlayerActivity extends Activity implements MainActivity.Playe
                     MainActivity.MediaPlaybackService svc = MainActivity.getService();
                     if (svc != null) svc.prepareCurrentMedia(pos);
                     showOsd("Subtitle Applied: " + label);
-                } else {
-                    Toast.makeText(this, "Subtitle download failed: " + (fErr != null ? fErr : "Unknown"), Toast.LENGTH_LONG).show();
-                }
+                } else Toast.makeText(this, "Download failed: " + (fErr != null ? fErr : "Error"), Toast.LENGTH_LONG).show();
             });
         }).start();
     }
 
-    // =========================================================================
-    // SYNCED LYRICS ENGINE (LRCLIB + LOCAL .LRC)
-    // =========================================================================
     private void toggleLyricsView() {
         lyricsVisible = !lyricsVisible;
         amArtSection.setVisibility(lyricsVisible ? View.GONE : View.VISIBLE);
         amLyricsSection.setVisibility(lyricsVisible ? View.VISIBLE : View.GONE);
         amLyricsTabBtn.setBackground(lyricsVisible ? pillBg(0xFFFFFFFF, 22, 0) : null);
-        amLyricsTabBtn.setTextColor(lyricsVisible ? Color.BLACK : 0xDDFFFFFF);
-        if (lyricsVisible && !MainActivity.sharedId.equals(lastLyricsTrackId)) {
-            fetchSyncedLyricsAuto(MainActivity.sharedTitle);
-        }
+        amLyricsTabBtn.setIconColor(lyricsVisible ? Color.BLACK : Color.WHITE);
+        if (lyricsVisible && !MainActivity.sharedId.equals(lastLyricsTrackId)) fetchSyncedLyricsAuto(MainActivity.sharedTitle);
     }
 
     private String cleanTitleForSearch(String raw) {
@@ -1258,15 +1918,13 @@ public class NativePlayerActivity extends Activity implements MainActivity.Playe
         amLyricsContainer.removeAllViews();
         amLyricsStatus.setText("Searching synced lyrics...");
         amLyricsContainer.addView(amLyricsStatus);
-
         final String query = cleanTitleForSearch(rawTitle);
         if (query.isEmpty()) { amLyricsStatus.setText("Tap 'Search / .lrc' above to search or load lyrics."); return; }
         new Thread(() -> {
             String lrcText = null, plainText = null;
             try {
-                String urlStr = "https://lrclib.net/api/search?q=" + URLEncoder.encode(query, "UTF-8");
-                HttpURLConnection c = (HttpURLConnection) new URL(urlStr).openConnection();
-                c.setRequestProperty("User-Agent", "CineGlassPro/16.0");
+                HttpURLConnection c = (HttpURLConnection) new URL("https://lrclib.net/api/search?q=" + URLEncoder.encode(query, "UTF-8")).openConnection();
+                c.setRequestProperty("User-Agent", "CineGlassPro/17.0");
                 c.setConnectTimeout(6000); c.setReadTimeout(6000);
                 if (c.getResponseCode() == 200) {
                     BufferedReader br = new BufferedReader(new InputStreamReader(c.getInputStream(), "UTF-8"));
@@ -1286,14 +1944,13 @@ public class NativePlayerActivity extends Activity implements MainActivity.Playe
                 }
                 c.disconnect();
             } catch (Exception ignored) {}
-
             final String fLrc = lrcText, fPlain = plainText;
             runOnUiThread(() -> {
                 if (fLrc != null) parseAndRenderLrc(fLrc);
                 else if (fPlain != null) renderPlainLyrics(fPlain);
                 else {
                     amLyricsContainer.removeAllViews();
-                    amLyricsStatus.setText("Synced lyrics not found for:\n\"" + query + "\"\n\nTap 'Search / .lrc' above to try a shorter song name or load a local .lrc file.");
+                    amLyricsStatus.setText("Synced lyrics not found for:\n\"" + query + "\"\n\nTap 'Search / .lrc' above to search a shorter title or load a local .lrc file.");
                     amLyricsContainer.addView(amLyricsStatus);
                 }
             });
@@ -1305,9 +1962,7 @@ public class NativePlayerActivity extends Activity implements MainActivity.Playe
         amLyricsContainer.removeAllViews();
         Pattern p = Pattern.compile("\\[(\\d{1,2}):(\\d{2})(?:\\.(\\d{1,3}))?\\]");
         for (String rawLine : lrc.split("\\r?\\n")) {
-            Matcher m = p.matcher(rawLine);
-            List<Long> times = new ArrayList<>();
-            int lastEnd = 0;
+            Matcher m = p.matcher(rawLine); List<Long> times = new ArrayList<>(); int lastEnd = 0;
             while (m.find()) {
                 long min = Long.parseLong(m.group(1)), sec = Long.parseLong(m.group(2));
                 String msStr = m.group(3); long ms = 0;
@@ -1316,15 +1971,13 @@ public class NativePlayerActivity extends Activity implements MainActivity.Playe
                     else if (msStr.length() == 2) ms = Long.parseLong(msStr) * 10;
                     else ms = Long.parseLong(msStr);
                 }
-                times.add((min * 60 + sec) * 1000L + ms);
-                lastEnd = m.end();
+                times.add((min * 60 + sec) * 1000L + ms); lastEnd = m.end();
             }
             String txt = rawLine.substring(lastEnd).trim();
             if (!times.isEmpty() && !txt.isEmpty()) for (Long t : times) lyricLines.add(new LyricLine(t, txt));
         }
         Collections.sort(lyricLines, (a, b) -> Long.compare(a.timeMs, b.timeMs));
         if (lyricLines.isEmpty()) { renderPlainLyrics(lrc); return; }
-
         for (int i = 0; i < lyricLines.size(); i++) {
             final LyricLine ll = lyricLines.get(i);
             TextView tv = new TextView(this);
@@ -1336,8 +1989,7 @@ public class NativePlayerActivity extends Activity implements MainActivity.Playe
     }
 
     private void renderPlainLyrics(String plain) {
-        lyricLines.clear(); lyricViews.clear();
-        amLyricsContainer.removeAllViews();
+        lyricLines.clear(); lyricViews.clear(); amLyricsContainer.removeAllViews();
         TextView tv = new TextView(this);
         tv.setText(plain); tv.setTextColor(0xDDFFFFFF); tv.setTextSize(19f);
         tv.setTypeface(null, Typeface.BOLD); tv.setLineSpacing(dp(8), 1.1f);
@@ -1348,18 +2000,15 @@ public class NativePlayerActivity extends Activity implements MainActivity.Playe
         if (!lyricsVisible || lyricLines.isEmpty()) return;
         int idx = -1;
         for (int i = 0; i < lyricLines.size(); i++) {
-            if (lyricLines.get(i).timeMs <= posMs + 250) idx = i;
-            else break;
+            if (lyricLines.get(i).timeMs <= posMs + 250) idx = i; else break;
         }
         if (idx == activeLyricIdx) return;
         if (activeLyricIdx >= 0 && activeLyricIdx < lyricViews.size()) {
-            TextView old = lyricViews.get(activeLyricIdx);
-            old.setTextColor(0x55FFFFFF); old.setTextSize(20f);
+            TextView old = lyricViews.get(activeLyricIdx); old.setTextColor(0x55FFFFFF); old.setTextSize(20f);
         }
         activeLyricIdx = idx;
         if (idx >= 0 && idx < lyricViews.size()) {
-            TextView cur = lyricViews.get(idx);
-            cur.setTextColor(Color.WHITE); cur.setTextSize(24f);
+            TextView cur = lyricViews.get(idx); cur.setTextColor(Color.WHITE); cur.setTextSize(24f);
             amLyricsScroll.smoothScrollTo(0, Math.max(0, cur.getTop() - (amLyricsScroll.getHeight() / 3)));
         }
     }
@@ -1371,24 +2020,21 @@ public class NativePlayerActivity extends Activity implements MainActivity.Playe
                 .setItems(opts, (d, which) -> {
                     if (which == 0) {
                         EditText ed = new EditText(this);
-                        ed.setText(cleanTitleForSearch(MainActivity.sharedTitle));
-                        ed.setTextColor(Color.WHITE);
+                        ed.setText(cleanTitleForSearch(MainActivity.sharedTitle)); ed.setTextColor(Color.WHITE);
                         new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-                                .setTitle("Enter Song Name")
-                                .setView(ed)
+                                .setTitle("Enter Song Name").setView(ed)
                                 .setPositiveButton("Search", (d2, w2) -> { lastLyricsTrackId = ""; fetchSyncedLyricsAuto(ed.getText().toString().trim()); })
                                 .setNegativeButton("Cancel", null).show();
                     } else {
                         Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-                        pick.addCategory(Intent.CATEGORY_OPENABLE);
-                        pick.setType("*/*");
+                        pick.addCategory(Intent.CATEGORY_OPENABLE); pick.setType("*/*");
                         startActivityForResult(pick, REQ_LRC_FILE);
                     }
                 }).show();
     }
 
     // =========================================================================
-    // REFRESH UI, SPATIAL AUDIO, SUBTITLES, QUEUE & CODEC INFO
+    // REFRESH UI & DIALOGS
     // =========================================================================
     private void refreshAllUI() {
         ExoPlayer ep = getPlayer();
@@ -1400,30 +2046,35 @@ public class NativePlayerActivity extends Activity implements MainActivity.Playe
         amRoot.setVisibility(audioOnly ? View.VISIBLE : View.GONE);
         applySystemBars();
 
+        // Update Video Mode UI
         vTitleView.setText(MainActivity.sharedTitle);
-        vPlayPauseBtn.setText(playing ? "⏸" : "▶");
+        vPlayPauseBtn.setIconType(playing ? IC_PAUSE : IC_PLAY);
         vDecoderBtn.setText(MainActivity.sharedPreferFfmpeg ? "FFmpeg" : "HW+");
         vSpeedBtn.setText(MainActivity.sharedSpeed == 1f ? "1x" : MainActivity.sharedSpeed + "x");
-        vSpatialBtn.setText(MainActivity.sharedFxMode == MainActivity.FX_SPATIAL_3D ? "3D ✓"
-                : (MainActivity.sharedFxMode == MainActivity.FX_THEATER ? "Cinema ✓" : "3D"));
-        vSpatialBtn.setTextColor(MainActivity.sharedFxMode != MainActivity.FX_OFF ? 0xFFFBBF24 : Color.WHITE);
+        int fx = MainActivity.sharedFxMode;
+        vSpatialBtn.setText(fx == MainActivity.FX_SPATIAL_3D ? "Atmos" : (fx == MainActivity.FX_THEATER ? "Dolby" : (fx == MainActivity.FX_OFF ? "Lossless" : "Audio FX")));
+        vSpatialBtn.setTextColor(FX_COLORS[Math.max(0, Math.min(FX_COLORS.length - 1, fx))]);
+        vGlslBtn.setText(colorModeIdx == 0 ? "Color" : "GLSL ✓");
+        vGlslBtn.setTextColor(colorModeIdx == 0 ? Color.WHITE : 0xFFFF4D6D);
 
         vSongBtn.setBackground(audioOnly ? pillBg(Color.WHITE, 18, 0) : null);
         vSongBtn.setTextColor(audioOnly ? Color.BLACK : 0xCCFFFFFF);
         vVideoBtn.setBackground(!audioOnly ? pillBg(Color.WHITE, 18, 0) : null);
         vVideoBtn.setTextColor(!audioOnly ? Color.BLACK : 0xCCFFFFFF);
 
+        // Update Studio Music UI
         amBigTitle.setText(MainActivity.sharedTitle);
         amSmallTitle.setText(MainActivity.sharedTitle);
         amBigArtist.setText(MainActivity.sharedArtist);
         amSmallArtist.setText(MainActivity.sharedArtist);
-        amPlayPauseBtn.setText(playing ? "⏸" : "▶");
+        amPlayPauseBtn.setIconType(playing ? IC_PAUSE : IC_PLAY);
         amSongBtn.setBackground(pillBg(Color.WHITE, 18, 0)); amSongBtn.setTextColor(Color.BLACK);
         amVideoBtn.setBackground(null); amVideoBtn.setTextColor(0xCCFFFFFF);
         amModeToggleWrap.setVisibility(hasVideoTrack ? View.VISIBLE : View.GONE);
 
-        amSpatialTabBtn.setBackground(MainActivity.sharedFxMode != MainActivity.FX_OFF ? pillBg(0x44F59E0B, 22, 0x88F59E0B) : null);
-        amSpatialTabBtn.setTextColor(MainActivity.sharedFxMode != MainActivity.FX_OFF ? 0xFFFBBF24 : 0xDDFFFFFF);
+        int fxCol = FX_COLORS[Math.max(0, Math.min(FX_COLORS.length - 1, fx))];
+        amSpatialTabBtn.setBackground(fx != MainActivity.FX_OFF ? pillBg((fxCol & 0x00FFFFFF) | 0x33000000, 22, fxCol) : null);
+        amSpatialTabBtn.setIconColor(fx != MainActivity.FX_OFF ? fxCol : Color.WHITE);
 
         Bitmap art = MainActivity.sharedArtwork;
         if (art != null) {
@@ -1443,9 +2094,9 @@ public class NativePlayerActivity extends Activity implements MainActivity.Playe
             if (vf != null && vf.height > 0) sb.append(vf.height >= 2160 ? "4K" : vf.height + "p");
             if (af != null && af.sampleMimeType != null) {
                 String a = af.sampleMimeType.replace("audio/", "").toUpperCase(Locale.ROOT);
-                if (a.equals("EAC3-JOC")) { a = "E-AC3 ATMOS"; audioBadge = "◎ Spatial E-AC3"; }
-                else if (a.equals("EAC3")) { a = "E-AC3"; audioBadge = "◎ E-AC3 Surround"; }
-                else if (a.equals("AC3")) { a = "AC3"; audioBadge = "◎ AC3 Surround"; }
+                if (a.equals("EAC3-JOC")) { a = "DOLBY ATMOS"; audioBadge = "◎ Dolby Atmos"; }
+                else if (a.equals("EAC3")) { a = "DOLBY DIGITAL+"; audioBadge = "◎ Dolby Digital+"; }
+                else if (a.equals("AC3")) { a = "DOLBY DIGITAL"; audioBadge = "◎ Dolby Digital"; }
                 else if (a.contains("DTS")) { a = "DTS"; audioBadge = "◎ DTS Audio"; }
                 else if (a.equals("FLAC") || a.equals("ALAC") || a.equals("RAW")) { audioBadge = "∿ Hi-Res Lossless"; }
                 else if (a.equals("OPUS")) { audioBadge = "∿ Opus Hi-Res"; }
@@ -1454,13 +2105,21 @@ public class NativePlayerActivity extends Activity implements MainActivity.Playe
                 if (af.channelCount >= 6) sb.append(" 5.1");
             }
             if (sb.length() > 0) vidCodec = sb.toString();
+
+            // Trigger Graphical Audio Showcase Banner automatically once per newly loaded track!
+            if (ep.getPlaybackState() == Player.STATE_READY && !MainActivity.sharedId.equals(lastBannerTrackId)) {
+                lastBannerTrackId = MainActivity.sharedId;
+                showGraphicalAudioBanner(MainActivity.sharedFxMode);
+            }
         }
-        if (MainActivity.sharedFxMode == MainActivity.FX_SPATIAL_3D) audioBadge = "◎ Spatial 3D";
-        else if (MainActivity.sharedFxMode == MainActivity.FX_THEATER) audioBadge = "◎ Theater Surround";
-        else if (MainActivity.sharedFxMode == MainActivity.FX_VOCAL_DIALOG) audioBadge = "🎙 Dialogue Boost";
+        if (fx == MainActivity.FX_SPATIAL_3D) audioBadge = "◎ Dolby Atmos 3D";
+        else if (fx == MainActivity.FX_THEATER) audioBadge = "🎬 Dolby Digital Theater";
+        else if (fx == MainActivity.FX_VOCAL_DIALOG) audioBadge = "🎙 Dialogue Clarity";
+        else if (fx == MainActivity.FX_BASS_STUDIO) audioBadge = "🔊 Deep Bass Studio";
 
         vCodecPill.setText(vidCodec);
         amQualityBadge.setText(audioBadge);
+        amQualityBadge.setTextColor(fxCol);
 
         if (audioOnly && lyricsVisible && !MainActivity.sharedId.equals(lastLyricsTrackId)) {
             fetchSyncedLyricsAuto(MainActivity.sharedTitle);
@@ -1476,38 +2135,11 @@ public class NativePlayerActivity extends Activity implements MainActivity.Playe
         MainActivity.sharedAudioOnly = audioOnly;
         if (audioOnly) setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
         else setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
-        attachVideoOutputSurface();
+        attachVideoOutputSurface(true);
         MainActivity.MediaPlaybackService svc = MainActivity.getService();
         if (svc != null) svc.refreshNotification(false);
         refreshAllUI();
-        showOsd(audioOnly ? "Studio Music Mode" : "Video Mode");
-    }
-
-    private void showSpatialAudioDialog() {
-        String[] items = {
-                "∿ Lossless Direct (Bit-Clean, No DSP)",
-                "◎ Spatial 3D Surround (Wide Soundstage)",
-                "🎬 Theater Digital Surround (Cinema Punch)",
-                "🎙 Dialogue Boost (Clear Vocals)",
-                "🔊 Deep Bass Studio",
-                "⚙ Open Phone System Audio / Atmos Settings"
-        };
-        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-                .setTitle("Spatial 3D & Audio Enhancement")
-                .setSingleChoiceItems(items, MainActivity.sharedFxMode, (d, which) -> {
-                    d.dismiss();
-                    if (which == 5) {
-                        try { startActivity(new Intent(Settings.ACTION_SOUND_SETTINGS)); }
-                        catch (Exception ignored) {}
-                        return;
-                    }
-                    MainActivity.sharedFxMode = which;
-                    MainActivity.MediaPlaybackService svc = MainActivity.getService();
-                    if (svc != null) svc.applyAudioEffects();
-                    refreshAllUI();
-                    showOsd(FX_NAMES[which]);
-                })
-                .setNegativeButton("Close", null).show();
+        showGraphicalAudioBanner(MainActivity.sharedFxMode);
     }
 
     private void showQueueDialog() {
@@ -1580,29 +2212,25 @@ public class NativePlayerActivity extends Activity implements MainActivity.Playe
                 labels.add(lbl); groups.add(g); idxs.add(i); num++;
             }
         }
-        final int idxOnline = labels.size();
-        labels.add("🌐 Download Online Subtitles (Hindi / English)");
-        final int idxLocal = labels.size();
-        labels.add("+ Load Local .srt / .vtt File");
-        final int idxSize = labels.size();
-        labels.add("Aa Subtitle Size");
+        final int idxOnline = labels.size(); labels.add("Download Online Subtitles (Hindi / English)");
+        final int idxLocal = labels.size(); labels.add("+ Load Local .srt / .vtt File");
+        final int idxSize = labels.size(); labels.add("Aa Subtitle Font Size");
 
         new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
                 .setTitle("Subtitles (Embedded + Online)")
                 .setSingleChoiceItems(labels.toArray(new String[0]), checked, (d, which) -> {
                     d.dismiss();
-                    if (which == idxOnline) { showOnlineSubtitleDownloader(); }
+                    if (which == idxOnline) showOnlineSubtitleDownloader();
                     else if (which == idxLocal) {
                         Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-                        pick.addCategory(Intent.CATEGORY_OPENABLE);
-                        pick.setType("*/*");
+                        pick.addCategory(Intent.CATEGORY_OPENABLE); pick.setType("*/*");
                         startActivityForResult(pick, REQ_SUBTITLE);
                     } else if (which == idxSize) {
                         String[] szNames = {"Small", "Normal", "Large", "Extra Large"};
                         float[] szVals = {0.042f, 0.0533f, 0.068f, 0.085f};
                         new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
                                 .setTitle("Subtitle Font Size")
-                                .setItems(szNames, (d2, w2) -> { subSizeFraction = szVals[w2]; subtitleView.setFractionalTextSize(subSizeFraction); showOsd("Subtitle Size: " + szNames[w2]); }).show();
+                                .setItems(szNames, (d2, w2) -> { subSizeFraction = szVals[w2]; subtitleView.setFractionalTextSize(subSizeFraction); showOsd("Size: " + szNames[w2]); }).show();
                     } else if (which == 0) {
                         ep.setTrackSelectionParameters(ep.getTrackSelectionParameters().buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true).build());
                         showOsd("Subtitles: Off");
@@ -1614,18 +2242,6 @@ public class NativePlayerActivity extends Activity implements MainActivity.Playe
                                 .addOverride(new TrackSelectionOverride(tg, idxs.get(which))).build());
                         showOsd("Subtitle: " + labels.get(which));
                     }
-                })
-                .setNegativeButton("Cancel", null).show();
-    }
-
-    private void showColorModeDialog() {
-        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-                .setTitle("OpenGL / GLSL Video Shaders")
-                .setSingleChoiceItems(COLOR_NAMES, colorModeIdx, (d, which) -> {
-                    colorModeIdx = which;
-                    attachVideoOutputSurface();
-                    showOsd("Shader: " + COLOR_NAMES[which]);
-                    d.dismiss();
                 })
                 .setNegativeButton("Cancel", null).show();
     }
@@ -1651,23 +2267,23 @@ public class NativePlayerActivity extends Activity implements MainActivity.Playe
         ExoPlayer ep = getPlayer();
         boolean rep = ep != null && ep.getRepeatMode() == Player.REPEAT_MODE_ONE;
         String[] opts = {
-                "◎ Spatial 3D & Audio FX (" + FX_NAMES[MainActivity.sharedFxMode] + ")",
-                "✨ OpenGL / GLSL Video Shader (" + COLOR_NAMES[colorModeIdx] + ")",
-                "🌐 Download Online Subtitles",
-                "🔊 Audio Boost (" + volPct + "%)",
-                "📺 Video Quality (HLS/DASH)",
-                "🔁 Repeat One: " + (rep ? "ON" : "OFF"),
-                "🎧 Background Play: " + (MainActivity.sharedBgPlay ? "ON" : "OFF"),
-                "🌙 Sleep Timer",
-                "🎛 Decoder: " + (MainActivity.sharedPreferFfmpeg ? "FFmpeg Prefer" : "HW+ Auto FFmpeg"),
-                "ℹ Codec & Stream Info"
+                "Dolby Atmos & Audio FX (" + FX_TITLES[MainActivity.sharedFxMode] + ")",
+                "OpenGL / GLSL Picture Mode (" + COLOR_NAMES[colorModeIdx] + ")",
+                "Download Online Subtitles",
+                "Audio Boost (" + volPct + "%)",
+                "Video Quality (HLS/DASH)",
+                "Repeat One: " + (rep ? "ON" : "OFF"),
+                "Background Play: " + (MainActivity.sharedBgPlay ? "ON" : "OFF"),
+                "Sleep Timer",
+                "Decoder: " + (MainActivity.sharedPreferFfmpeg ? "FFmpeg Prefer" : "HW+ Auto FFmpeg"),
+                "Codec & Stream Info"
         };
         new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-                .setTitle("CineGlass Pro v16 Settings")
+                .setTitle("CineGlass Pro v17 Settings")
                 .setItems(opts, (d, which) -> {
                     switch (which) {
-                        case 0: showSpatialAudioDialog(); break;
-                        case 1: showColorModeDialog(); break;
+                        case 0: showSpatialAudioSheet(); break;
+                        case 1: showColorModeSheet(); break;
                         case 2: showOnlineSubtitleDownloader(); break;
                         case 3:
                             volPct = volPct < 150 ? 150 : (volPct < 200 ? 200 : 100);
@@ -1738,11 +2354,11 @@ public class NativePlayerActivity extends Activity implements MainActivity.Playe
         Format vf = ep.getVideoFormat();
         Format af = ep.getAudioFormat();
         String fpsStr = (vf != null && vf.frameRate > 0) ? (Math.round(vf.frameRate) + "fps") : "Auto";
-        String surfStr = (colorModeIdx == 0) ? "SurfaceView (0-Copy HW Overlay)" : "OpenGL ES 2.0 / GLSL Shader (" + COLOR_NAMES[colorModeIdx] + ")";
+        String surfStr = (colorModeIdx == 0) ? "SurfaceView (0-Copy HW Overlay)" : "OpenGL ES 2.0 / GLSL (" + COLOR_NAMES[colorModeIdx] + ")";
         String info = "Engine: Media3 ExoPlayer + Jellyfin FFmpeg\n"
                 + "Render Pipeline: " + surfStr + "\n"
-                + "Decoder: " + (MainActivity.sharedPreferFfmpeg ? "FFmpeg Prefer" : "HW+ Async MediaCodec + FFmpeg") + "\n"
-                + "Audio FX: " + FX_NAMES[MainActivity.sharedFxMode] + "\n\n"
+                + "Decoder: " + (MainActivity.sharedPreferFfmpeg ? "FFmpeg Prefer" : "HW+ Auto FFmpeg") + "\n"
+                + "Audio FX: " + FX_TITLES[MainActivity.sharedFxMode] + "\n\n"
                 + "Video: " + (vf != null ? (vf.width + "x" + vf.height + " @ " + fpsStr + "\nCodec: " + vf.sampleMimeType) : "Audio Only") + "\n\n"
                 + "Audio: " + (af != null ? (af.sampleMimeType + " • " + af.channelCount + "ch • " + af.sampleRate + " Hz"
                 + (af.bitrate > 0 ? " • " + (af.bitrate / 1000) + " kbps" : "")) : "None") + "\n"
@@ -1758,8 +2374,8 @@ public class NativePlayerActivity extends Activity implements MainActivity.Playe
         long pos = ep != null ? Math.max(0L, ep.getCurrentPosition()) : 0L;
         MainActivity.sharedPreferFfmpeg = !MainActivity.sharedPreferFfmpeg;
         MainActivity.MediaPlaybackService svc = MainActivity.getService();
-        if (svc != null) { svc.rebuildPlayer(pos); attachVideoOutputSurface(); }
-        showOsd(MainActivity.sharedPreferFfmpeg ? "Decoder: FFmpeg Prefer" : "Decoder: HW+ Async");
+        if (svc != null) { svc.rebuildPlayer(pos); attachVideoOutputSurface(false); }
+        showOsd(MainActivity.sharedPreferFfmpeg ? "Decoder: FFmpeg Prefer" : "Decoder: HW+ Auto");
     }
 
     private void cycleFitMode() {
@@ -1776,7 +2392,7 @@ public class NativePlayerActivity extends Activity implements MainActivity.Playe
     }
 
     // =========================================================================
-    // VIDEO GESTURES
+    // VIDEO GESTURES & LEAN 60FPS PROGRESS TICK
     // =========================================================================
     private void setupVideoGestures() {
         scaleDetector = new ScaleGestureDetector(this, new ScaleGestureDetector.SimpleOnScaleGestureListener() {
@@ -1887,13 +2503,14 @@ public class NativePlayerActivity extends Activity implements MainActivity.Playe
 
     private void setControlsVisible(boolean vis) {
         controlsVisible = vis; videoOverlay.setVisibility(vis ? View.VISIBLE : View.GONE);
-        if (vis) scheduleHideControls(); else handler.removeCallbacks(hideControlsRun);
+        if (vis) { updateProgressAndLyrics(); scheduleHideControls(); }
+        else handler.removeCallbacks(hideControlsRun);
     }
 
     private void scheduleHideControls() {
         handler.removeCallbacks(hideControlsRun);
         ExoPlayer ep = getPlayer();
-        if (ep != null && ep.isPlaying() && !isSeekingVideo && !MainActivity.sharedAudioOnly) handler.postDelayed(hideControlsRun, 3800);
+        if (ep != null && ep.isPlaying() && !isSeekingVideo && !MainActivity.sharedAudioOnly) handler.postDelayed(hideControlsRun, 3600);
     }
 
     private void lockScreen() { isLocked = true; unlockTaps = 0; setControlsVisible(false); showUnlockBtn(); showOsd("Screen Locked"); }
@@ -1902,9 +2519,9 @@ public class NativePlayerActivity extends Activity implements MainActivity.Playe
         unlockTaps++;
         if (unlockTaps >= 2) { isLocked = false; unlockTaps = 0; unlockBtn.setVisibility(View.GONE); setControlsVisible(true); showOsd("Unlocked"); }
         else {
-            unlockBtn.setText("🔒 Tap again to Unlock");
+            unlockBtn.setText("Tap again to Unlock");
             handler.removeCallbacks(hideUnlockRun);
-            handler.postDelayed(() -> { unlockTaps = 0; unlockBtn.setText("🔒 Double-Tap to Unlock"); unlockBtn.setVisibility(View.GONE); }, 1300);
+            handler.postDelayed(() -> { unlockTaps = 0; unlockBtn.setText("Double-Tap to Unlock"); unlockBtn.setVisibility(View.GONE); }, 1300);
         }
     }
 
@@ -1912,14 +2529,29 @@ public class NativePlayerActivity extends Activity implements MainActivity.Playe
 
     private void updateProgressAndLyrics() {
         ExoPlayer ep = getPlayer(); if (ep == null) return;
-        loadingSpinner.setVisibility((!MainActivity.sharedAudioOnly && ep.getPlaybackState() == Player.STATE_BUFFERING) ? View.VISIBLE : View.GONE);
+        boolean audioOnly = MainActivity.sharedAudioOnly;
+        boolean buffering = (!audioOnly && ep.getPlaybackState() == Player.STATE_BUFFERING);
+        int spinVis = buffering ? View.VISIBLE : View.GONE;
+        if (loadingSpinner.getVisibility() != spinVis) loadingSpinner.setVisibility(spinVis);
+
+        // Zero unnecessary UI redraws when video overlay is hidden -> keeps 4K 60fps locked & smooth!
+        if (!audioOnly && (!controlsVisible || inPipMode)) return;
+
         long dur = ep.getDuration(), pos = Math.max(0L, ep.getCurrentPosition()), buf = Math.max(0L, ep.getBufferedPosition());
         if (dur > 0) {
-            int permille = (int) ((pos * 1000L) / dur), bufPermille = (int) ((buf * 1000L) / dur);
-            if (!isSeekingVideo) { vTimeCur.setText(fmtTime(pos)); vTimeDur.setText(fmtTime(dur)); vSeekBar.setProgress(permille); vSeekBar.setSecondaryProgress(bufPermille); }
-            if (!isSeekingAudio) { amTimeCur.setText(fmtTime(pos)); amTimeRem.setText("-" + fmtTime(Math.max(0L, dur - pos))); amSeekBar.setProgress(permille); }
+            int permille = (int) ((pos * 1000L) / dur);
+            if (!audioOnly && !isSeekingVideo) {
+                vTimeCur.setText(fmtTime(pos));
+                vTimeDur.setText(fmtTime(dur));
+                vSeekBar.setProgress(permille);
+                vSeekBar.setSecondaryProgress((int) ((buf * 1000L) / dur));
+            } else if (audioOnly && !isSeekingAudio) {
+                amTimeCur.setText(fmtTime(pos));
+                amTimeRem.setText("-" + fmtTime(Math.max(0L, dur - pos)));
+                amSeekBar.setProgress(permille);
+            }
         }
-        highlightActiveLyric(pos);
+        if (audioOnly) highlightActiveLyric(pos);
     }
 
     private String fmtTime(long ms) {
@@ -2002,6 +2634,7 @@ public class NativePlayerActivity extends Activity implements MainActivity.Playe
         inPipMode = isInPip; if (!isInPip) exitedPipRecently = true;
         videoOverlay.setVisibility(isInPip ? View.GONE : (controlsVisible ? View.VISIBLE : View.GONE));
         osdView.setVisibility(View.GONE);
+        if (isInPip) { closeGlassSheet(); hideAudioBanner(); }
         applySystemBars();
     }
 
@@ -2011,7 +2644,7 @@ public class NativePlayerActivity extends Activity implements MainActivity.Playe
         exitedPipRecently = false;
         if (glVideoView != null) glVideoView.onResume();
         MainActivity.setUiListener(this);
-        attachVideoOutputSurface();
+        attachVideoOutputSurface(false);
         refreshAllUI();
     }
 
@@ -2058,6 +2691,7 @@ public class NativePlayerActivity extends Activity implements MainActivity.Playe
 
     @Override
     public void onBackPressed() {
+        if (glassSheetBackdrop != null && glassSheetBackdrop.getVisibility() == View.VISIBLE) { closeGlassSheet(); return; }
         if (isLocked) { showUnlockBtn(); return; }
         if (MainActivity.sharedAudioOnly && lyricsVisible) { toggleLyricsView(); return; }
         minimizeAndKeepPlaying();
@@ -2071,8 +2705,7 @@ public class NativePlayerActivity extends Activity implements MainActivity.Playe
             receiverRegistered = false;
         }
         MainActivity.clearUiListener(this);
-        detachVideoOutputSurface();
-        if (glVideoView != null) glVideoView.releaseResources();
+        clearMountedSurface(getPlayer());
         MainActivity.notifyWebState();
         super.onDestroy();
     }
