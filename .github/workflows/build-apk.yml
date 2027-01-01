@@ -1,4 +1,4 @@
-name: Build TubeMX APK
+name: Build CineGlass Pro APK & AAB
 
 on:
   push:
@@ -28,25 +28,25 @@ jobs:
         run: |
           npm init -y
           npm install @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6
-          npx cap init "TubeMX Pro" "com.tubemx.pro" --web-dir www
+          npx cap init "CineGlass Pro" "com.cineglass.player" --web-dir www
           npx cap add android
 
-      - name: Inject Native Media3 + FFmpeg Player, Java 8/17 Support & Manifest
+      - name: Inject CineGlass Pro Native Engine, Custom Icons, GLSL, Media3 + FFmpeg & Manifest
         run: |
-          cp MainActivity.java android/app/src/main/java/com/tubemx/pro/MainActivity.java
-          cp NativePlayerActivity.java android/app/src/main/java/com/tubemx/pro/NativePlayerActivity.java
+          mkdir -p android/app/src/main/java/com/cineglass/player
+          cp MainActivity.java android/app/src/main/java/com/cineglass/player/MainActivity.java
+          cp NativePlayerActivity.java android/app/src/main/java/com/cineglass/player/NativePlayerActivity.java
           python3 - << 'PY'
-          import os, re, urllib.request, xml.etree.ElementTree as ET
+          import math, os, re, struct, urllib.request, xml.etree.ElementTree as ET, zlib
 
           # 1. Auto-detect exact live Jellyfin Media3 FFmpeg version from Maven Central
           def resolve_ffmpeg():
               meta_url = "https://repo1.maven.org/maven2/org/jellyfin/media3/media3-ffmpeg-decoder/maven-metadata.xml"
               try:
-                  req = urllib.request.Request(meta_url, headers={"User-Agent": "TubeMX-Builder"})
+                  req = urllib.request.Request(meta_url, headers={"User-Agent": "CineGlass-Builder"})
                   with urllib.request.urlopen(req, timeout=15) as r:
                       mroot = ET.fromstring(r.read())
                   vers = [v.text.strip() for v in mroot.findall(".//version") if v.text]
-                  print("Maven Central Jellyfin FFmpeg versions:", vers)
                   stable = [v for v in vers if re.match(r"^\d+\.\d+\.\d+\+\d+$", v)]
                   def key_fn(v):
                       m3, rev = v.split("+")
@@ -59,13 +59,13 @@ jobs:
                       best = sorted(stable, key=key_fn, reverse=True)[0]
                       return best.split("+")[0], best
               except Exception as e:
-                  print("Warning: Could not query Jellyfin FFmpeg metadata:", e)
+                  print("Warning: Jellyfin FFmpeg lookup fallback:", e)
               return "1.4.1", None
 
           m3_ver, ff_ver = resolve_ffmpeg()
-          print(f"Selected versions -> Media3: {m3_ver}, FFmpeg: {ff_ver}")
+          print(f"Selected -> Media3: {m3_ver}, FFmpeg: {ff_ver}")
 
-          # 2. Update variables.gradle: minSdkVersion >= 24 (Java 8+ / Media3 native) & compileSdkVersion
+          # 2. Update android/variables.gradle (minSdk 24 + compileSdk compatibility)
           if os.path.exists("android/variables.gradle"):
               with open("android/variables.gradle", "r", encoding="utf-8") as vf:
                   vtxt = vf.read()
@@ -77,9 +77,8 @@ jobs:
                   pass
               with open("android/variables.gradle", "w", encoding="utf-8") as vf:
                   vf.write(vtxt)
-              print("Updated android/variables.gradle (minSdkVersion = 24).")
 
-          # 3. Patch android/app/build.gradle: enable Java 8/17 compileOptions, desugaring & Media3 + FFmpeg deps
+          # 3. Patch android/app/build.gradle (Java 17 + Desugaring + Media3 + FFmpeg + Release Signing)
           gradle_path = "android/app/build.gradle"
           with open(gradle_path, "r", encoding="utf-8") as f:
               g = f.read()
@@ -90,18 +89,28 @@ jobs:
                   sourceCompatibility JavaVersion.VERSION_17
                   targetCompatibility JavaVersion.VERSION_17
               }
+              signingConfigs {
+                  release {
+                      if (System.getenv("KEYSTORE_PATH") != null && new File(System.getenv("KEYSTORE_PATH")).exists()) {
+                          storeFile file(System.getenv("KEYSTORE_PATH"))
+                          storePassword System.getenv("KEYSTORE_PASSWORD")
+                          keyAlias System.getenv("KEY_ALIAS")
+                          keyPassword System.getenv("KEY_PASSWORD")
+                      }
+                  }
+              }
           """
           if "compileOptions" not in g:
               a_idx = g.find("android {")
-              assert a_idx != -1, "android { block not found in android/app/build.gradle"
-              ins = a_idx + len("android {")
-              g = g[:ins] + compile_opts + g[ins:]
-          else:
-              g = re.sub(r"compileOptions\s*\{[^}]*\}", compile_opts.strip(), g, count=1)
+              assert a_idx != -1, "android { block not found"
+              g = g[:a_idx + len("android {")] + compile_opts + g[a_idx + len("android {"):]
+
+          if "signingConfig signingConfigs.release" not in g:
+              g = g.replace("release {", "release {\n            signingConfig signingConfigs.release", 1)
 
           ff_line = f"    implementation 'org.jellyfin.media3:media3-ffmpeg-decoder:{ff_ver}'\n" if ff_ver else ""
           media3_deps = (
-              "\n    // TubeMX Pro Hybrid Engine: Java 8+ Desugaring + AndroidX Media3 + Jellyfin FFmpeg\n"
+              "\n    // CineGlass Pro Engine: Java 8+ Desugaring + Media3 ExoPlayer + Jellyfin FFmpeg\n"
               "    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.0.4'\n"
               f"    implementation 'androidx.media3:media3-exoplayer:{m3_ver}'\n"
               f"    implementation 'androidx.media3:media3-exoplayer-hls:{m3_ver}'\n"
@@ -113,15 +122,118 @@ jobs:
           )
           if "media3-exoplayer" not in g:
               idx = g.find("dependencies {")
-              assert idx != -1, "dependencies block not found in android/app/build.gradle"
-              insert_at = idx + len("dependencies {")
-              g = g[:insert_at] + media3_deps + g[insert_at:]
+              assert idx != -1, "dependencies { block not found"
+              g = g[:idx + len("dependencies {")] + media3_deps + g[idx + len("dependencies {"):]
 
           with open(gradle_path, "w", encoding="utf-8") as f:
               f.write(g)
-          print("Patched android/app/build.gradle with compileOptions + desugaring + Media3 + FFmpeg.")
 
-          # 4. Patch AndroidManifest.xml (Permissions, PiP, NativePlayerActivity & ForegroundService)
+          # 4. Generate Custom Original CineGlass Pro Adaptive Vector Icons + PNGs (including 512x512 Play Store Icon)
+          res_dir = "android/app/src/main/res"
+          os.makedirs(f"{res_dir}/drawable", exist_ok=True)
+          os.makedirs(f"{res_dir}/mipmap-anydpi-v26", exist_ok=True)
+          os.makedirs(f"{res_dir}/xml", exist_ok=True)
+
+          with open(f"{res_dir}/drawable/ic_launcher_background.xml", "w", encoding="utf-8") as f:
+              f.write("""<?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+              <gradient
+                  android:type="linear"
+                  android:angle="135"
+                  android:startColor="#0D0B14"
+                  android:centerColor="#1E1028"
+                  android:endColor="#3D0A1A" />
+          </shape>
+          """)
+
+          with open(f"{res_dir}/drawable/ic_launcher_foreground.xml", "w", encoding="utf-8") as f:
+              f.write("""<?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="108dp"
+              android:height="108dp"
+              android:viewportWidth="108"
+              android:viewportHeight="108">
+              <path
+                  android:fillColor="#26FFFFFF"
+                  android:strokeColor="#66FFFFFF"
+                  android:strokeWidth="1.8"
+                  android:pathData="M34,26 L74,26 C78.4,26 82,29.6 82,34 L82,74 C82,78.4 78.4,82 74,82 L34,82 C29.6,82 26,78.4 26,74 L26,34 C26,29.6 29.6,26 34,26 Z" />
+              <path
+                  android:fillColor="#FF1744"
+                  android:pathData="M45,38 L71,54 L45,70 Z" />
+              <path
+                  android:fillColor="#FFAB40"
+                  android:pathData="M45,38 L58,46 L45,54 Z" />
+          </vector>
+          """)
+
+          adaptive_xml = """<?xml version="1.0" encoding="utf-8"?>
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+              <background android:drawable="@drawable/ic_launcher_background" />
+              <foreground android:drawable="@drawable/ic_launcher_foreground" />
+          </adaptive-icon>
+          """
+          for fn in ("ic_launcher.xml", "ic_launcher_round.xml"):
+              with open(f"{res_dir}/mipmap-anydpi-v26/{fn}", "w", encoding="utf-8") as f:
+                  f.write(adaptive_xml)
+
+          def make_png(size, path, round_mask=False):
+              def chunk(tag, data):
+                  return struct.pack("!I", len(data)) + tag + data + struct.pack("!I", zlib.crc32(tag + data) & 0xffffffff)
+              raw = bytearray()
+              cx = cy = (size - 1) / 2.0
+              rad = size * 0.49
+              for y in range(size):
+                  raw.append(0)
+                  ny = y / float(size)
+                  for x in range(size):
+                      nx = x / float(size)
+                      r = int(14 + 54 * nx + 18 * ny)
+                      g = int(10 + 10 * nx + 12 * ny)
+                      b = int(26 + 24 * (1 - nx) + 18 * ny)
+                      a = 255
+                      gx, gy = abs(nx - 0.5), abs(ny - 0.5)
+                      if gx < 0.30 and gy < 0.30:
+                          r = min(255, r + 28)
+                          g = min(255, g + 26)
+                          b = min(255, b + 34)
+                          if gx > 0.285 or gy > 0.285:
+                              r = min(255, r + 45); g = min(255, g + 45); b = min(255, b + 52)
+                      if 0.39 <= nx <= 0.69:
+                          span = (0.69 - nx) * 0.58
+                          if abs(ny - 0.5) <= span:
+                              if ny < 0.5:
+                                  r, g, b = 255, 138, 60
+                              else:
+                                  r, g, b = 255, 23, 68
+                      if round_mask and math.hypot(x - cx, y - cy) > rad:
+                          a = 0
+                      raw.extend((r, g, b, a))
+              ihdr = struct.pack("!IIBBBBB", size, size, 8, 6, 0, 0, 0)
+              idat = zlib.compress(bytes(raw), 6)
+              os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+              with open(path, "wb") as f:
+                  f.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", idat) + chunk(b"IEND", b""))
+
+          for folder, sz in (("mipmap-mdpi", 48), ("mipmap-hdpi", 72), ("mipmap-xhdpi", 96), ("mipmap-xxhdpi", 144), ("mipmap-xxxhdpi", 192)):
+              make_png(sz, f"{res_dir}/{folder}/ic_launcher.png", False)
+              make_png(sz, f"{res_dir}/{folder}/ic_launcher_round.png", True)
+          make_png(512, "cineglass-playstore-icon-512.png", False)
+          print("Generated custom CineGlass Pro Adaptive + PNG icons (including 512x512 Play Store icon).")
+
+          # 5. Network Security Config (Clean Play Store standard for Local Server + LAN/Emby)
+          with open(f"{res_dir}/xml/network_security_config.xml", "w", encoding="utf-8") as f:
+              f.write("""<?xml version="1.0" encoding="utf-8"?>
+          <network-security-config>
+              <base-config cleartextTrafficPermitted="true">
+                  <trust-anchors>
+                      <certificates src="system" />
+                  </trust-anchors>
+              </base-config>
+          </network-security-config>
+          """)
+
+          # 6. Patch AndroidManifest.xml (Permissions, PiP, OpenGL ES 2.0, Network Security, NativePlayerActivity & Service)
           manifest_path = "android/app/src/main/AndroidManifest.xml"
           NS = "http://schemas.android.com/apk/res/android"
           ET.register_namespace("android", NS)
@@ -130,6 +242,9 @@ jobs:
           def a(k): return f"{{{NS}}}{k}"
 
           perms = [
+              "android.permission.INTERNET",
+              "android.permission.ACCESS_NETWORK_STATE",
+              "android.permission.ACCESS_WIFI_STATE",
               "android.permission.READ_MEDIA_VIDEO",
               "android.permission.READ_MEDIA_AUDIO",
               "android.permission.READ_EXTERNAL_STORAGE",
@@ -143,8 +258,11 @@ jobs:
               if p not in existing:
                   ET.SubElement(root, "uses-permission", {a("name"): p})
 
+          if not any(f.get(a("glEsVersion")) == "0x00020000" for f in root.findall("uses-feature")):
+              ET.SubElement(root, "uses-feature", {a("glEsVersion"): "0x00020000", a("required"): "false"})
+
           app = root.find("application")
-          app.set(a("usesCleartextTraffic"), "true")
+          app.set(a("networkSecurityConfig"), "@xml/network_security_config")
           app.set(a("largeHeap"), "true")
           app.set(a("hardwareAccelerated"), "true")
 
@@ -183,8 +301,30 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleDebug
 
-      - name: Upload APK
+      - name: Upload Debug APK & Play Store 512px Icon
         uses: actions/upload-artifact@v4
         with:
-          name: TubeMX-Pro-APK
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          name: CineGlass-Pro-APK
+          path: |
+            android/app/build/outputs/apk/debug/app-debug.apk
+            cineglass-playstore-icon-512.png
+
+      - name: Build Signed Play Store AAB (When Keystore Secrets Are Set)
+        if: ${{ secrets.KEYSTORE_BASE64 != '' }}
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          echo "$KEYSTORE_BASE64" | base64 -d > "$GITHUB_WORKSPACE/release.jks"
+          export KEYSTORE_PATH="$GITHUB_WORKSPACE/release.jks"
+          cd android
+          ./gradlew bundleRelease
+
+      - name: Upload Play Store Release AAB
+        if: ${{ secrets.KEYSTORE_BASE64 != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: CineGlass-Pro-PlayStore-AAB
+          path: android/app/build/outputs/bundle/release/app-release.aab
