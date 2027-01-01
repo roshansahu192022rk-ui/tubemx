@@ -31,7 +31,7 @@ jobs:
           npx cap init "TubeMX Pro" "com.tubemx.pro" --web-dir www
           npx cap add android
 
-      - name: Inject Native Media3 + FFmpeg Player, Dependencies & Manifest
+      - name: Inject Native Media3 + FFmpeg Player, Java 8/17 Support & Manifest
         run: |
           cp MainActivity.java android/app/src/main/java/com/tubemx/pro/MainActivity.java
           cp NativePlayerActivity.java android/app/src/main/java/com/tubemx/pro/NativePlayerActivity.java
@@ -51,7 +51,6 @@ jobs:
                   def key_fn(v):
                       m3, rev = v.split("+")
                       return tuple(int(x) for x in m3.split(".")) + (int(rev),)
-                  # Prefer 1.4.x / 1.3.x / 1.2.x (100% compatible with Capacitor 6 compileSdk 34)
                   for pref in ("1.4.", "1.3.", "1.2.", "1.1."):
                       cands = sorted([v for v in stable if v.startswith(pref)], key=key_fn, reverse=True)
                       if cands:
@@ -66,27 +65,44 @@ jobs:
           m3_ver, ff_ver = resolve_ffmpeg()
           print(f"Selected versions -> Media3: {m3_ver}, FFmpeg: {ff_ver}")
 
-          # If resolved Media3 >= 1.5, bump compileSdkVersion to 35 in variables.gradle
-          try:
-              minor = int(m3_ver.split(".")[1])
-              if minor >= 5 and os.path.exists("android/variables.gradle"):
-                  with open("android/variables.gradle", "r", encoding="utf-8") as vf:
-                      vtxt = vf.read()
-                  vtxt = re.sub(r"compileSdkVersion\s*=\s*\d+", "compileSdkVersion = 35", vtxt)
-                  with open("android/variables.gradle", "w", encoding="utf-8") as vf:
-                      vf.write(vtxt)
-                  print("Bumped compileSdkVersion to 35 for Media3 " + m3_ver)
-          except Exception as e:
-              print("SDK check skipped:", e)
+          # 2. Update variables.gradle: minSdkVersion >= 24 (Java 8+ / Media3 native) & compileSdkVersion
+          if os.path.exists("android/variables.gradle"):
+              with open("android/variables.gradle", "r", encoding="utf-8") as vf:
+                  vtxt = vf.read()
+              vtxt = re.sub(r"minSdkVersion\s*=\s*\d+", "minSdkVersion = 24", vtxt)
+              try:
+                  if int(m3_ver.split(".")[1]) >= 5:
+                      vtxt = re.sub(r"compileSdkVersion\s*=\s*\d+", "compileSdkVersion = 35", vtxt)
+              except Exception:
+                  pass
+              with open("android/variables.gradle", "w", encoding="utf-8") as vf:
+                  vf.write(vtxt)
+              print("Updated android/variables.gradle (minSdkVersion = 24).")
 
-          # 2. Inject Media3 + FFmpeg dependencies into android/app/build.gradle
+          # 3. Patch android/app/build.gradle: enable Java 8/17 compileOptions, desugaring & Media3 + FFmpeg deps
           gradle_path = "android/app/build.gradle"
           with open(gradle_path, "r", encoding="utf-8") as f:
               g = f.read()
 
+          compile_opts = """
+              compileOptions {
+                  coreLibraryDesugaringEnabled true
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+          """
+          if "compileOptions" not in g:
+              a_idx = g.find("android {")
+              assert a_idx != -1, "android { block not found in android/app/build.gradle"
+              ins = a_idx + len("android {")
+              g = g[:ins] + compile_opts + g[ins:]
+          else:
+              g = re.sub(r"compileOptions\s*\{[^}]*\}", compile_opts.strip(), g, count=1)
+
           ff_line = f"    implementation 'org.jellyfin.media3:media3-ffmpeg-decoder:{ff_ver}'\n" if ff_ver else ""
           media3_deps = (
-              "\n    // TubeMX Pro Hybrid Engine: AndroidX Media3 + Jellyfin FFmpeg Decoder\n"
+              "\n    // TubeMX Pro Hybrid Engine: Java 8+ Desugaring + AndroidX Media3 + Jellyfin FFmpeg\n"
+              "    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.0.4'\n"
               f"    implementation 'androidx.media3:media3-exoplayer:{m3_ver}'\n"
               f"    implementation 'androidx.media3:media3-exoplayer-hls:{m3_ver}'\n"
               f"    implementation 'androidx.media3:media3-exoplayer-dash:{m3_ver}'\n"
@@ -100,11 +116,12 @@ jobs:
               assert idx != -1, "dependencies block not found in android/app/build.gradle"
               insert_at = idx + len("dependencies {")
               g = g[:insert_at] + media3_deps + g[insert_at:]
-              with open(gradle_path, "w", encoding="utf-8") as f:
-                  f.write(g)
-          print("Patched android/app/build.gradle successfully.")
 
-          # 3. Patch AndroidManifest.xml (Permissions, PiP, NativePlayerActivity & ForegroundService)
+          with open(gradle_path, "w", encoding="utf-8") as f:
+              f.write(g)
+          print("Patched android/app/build.gradle with compileOptions + desugaring + Media3 + FFmpeg.")
+
+          # 4. Patch AndroidManifest.xml (Permissions, PiP, NativePlayerActivity & ForegroundService)
           manifest_path = "android/app/src/main/AndroidManifest.xml"
           NS = "http://schemas.android.com/apk/res/android"
           ET.register_namespace("android", NS)
