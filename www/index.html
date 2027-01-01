@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <meta name="theme-color" content="#000000" />
-  <title>TubeMX Pro v14 — Hybrid Media3 + FFmpeg Glass Edition</title>
+  <title>TubeMX Pro v15 — Apple Music, Dolby Atmos &amp; Media3 4K60 Edition</title>
   <style>
     /* =========================================================================
        1. DESIGN TOKENS & 4 THEMES (AMOLED BLACK DEFAULT, 100% OFFLINE)
@@ -354,10 +354,60 @@
     .mini-title { font-size: 13px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .mini-sub { font-size: 11px; color: var(--text-dim); }
 
+    /* Apple Music Dedicated Section Styles */
+    .am-hero {
+      margin: 12px 14px 4px; padding: 18px 16px; border-radius: 22px;
+      background: linear-gradient(135deg, rgba(250, 35, 59, 0.24), rgba(88, 28, 135, 0.24), rgba(15, 23, 42, 0.85));
+      border: 1px solid var(--border-strong);
+      display: flex; flex-direction: column; gap: 12px;
+    }
+    .am-hero-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+    .am-hero-title { font-size: 22px; font-weight: 800; letter-spacing: -0.4px; }
+    .am-dolby-pill {
+      padding: 5px 11px; border-radius: 999px; font-size: 11px; font-weight: 800;
+      background: rgba(255,255,255,0.12); border: 1px solid rgba(255,255,255,0.22);
+      color: #fff; flex-shrink: 0;
+    }
+    .am-dolby-pill.on { background: linear-gradient(135deg, #f59e0b, #ea580c); color: #000; border-color: transparent; }
+    .am-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    .am-shelf { display: flex; gap: 12px; overflow-x: auto; padding: 4px 14px 10px; }
+    .am-sq-card { width: 138px; flex-shrink: 0; cursor: pointer; }
+    .am-sq-art {
+      width: 138px; height: 138px; border-radius: 16px; overflow: hidden;
+      background: linear-gradient(135deg, #3b0764, #881337);
+      border: 1px solid var(--border); position: relative;
+      display: flex; align-items: center; justify-content: center;
+    }
+    .am-sq-art img { width: 100%; height: 100%; object-fit: cover; }
+    .am-sq-title {
+      font-size: 13px; font-weight: 700; margin-top: 6px;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    .am-sq-sub { font-size: 11.5px; color: var(--text-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .am-list { display: flex; flex-direction: column; padding: 4px 14px 16px; }
+    .am-row {
+      display: flex; align-items: center; gap: 12px; padding: 9px 4px;
+      border-bottom: 1px solid var(--border); cursor: pointer;
+    }
+    .am-row-art {
+      width: 50px; height: 50px; border-radius: 10px; overflow: hidden; flex-shrink: 0;
+      background: linear-gradient(135deg, #4c1d95, #9d174d);
+      border: 1px solid var(--border); display: flex; align-items: center; justify-content: center;
+      font-size: 18px; color: #fff;
+    }
+    .am-row-art img { width: 100%; height: 100%; object-fit: cover; }
+    .am-row-meta { flex: 1; min-width: 0; }
+    .am-row-title { font-size: 14.5px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .am-row-sub { font-size: 12px; color: var(--text-dim); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .am-lossless-tag {
+      display: inline-block; padding: 1px 6px; border-radius: 5px; font-size: 10px; font-weight: 800;
+      background: rgba(255,255,255,0.12); color: #fbbf24; margin-right: 5px;
+    }
+
     .bottom-nav {
-      position: fixed; left: 14px; right: 14px; bottom: calc(14px + var(--sab)); z-index: 65;
-      max-width: 440px; margin: 0 auto;
-      display: grid; grid-template-columns: repeat(4, 1fr);
+      position: fixed; left: 10px; right: 10px; bottom: calc(14px + var(--sab)); z-index: 65;
+      max-width: 480px; margin: 0 auto;
+      display: grid; grid-template-columns: repeat(5, 1fr);
       padding: 6px; border-radius: 999px;
       background: var(--bg-glass);
       backdrop-filter: blur(22px); -webkit-backdrop-filter: blur(22px);
@@ -851,7 +901,29 @@
       <div id="homeFeed" class="feed-grid"></div>
     </section>
 
-    <!-- TAB 2: SEARCH -->
+    <!-- TAB 2: APPLE MUSIC STYLE HI-RES SECTION -->
+    <section id="tab-music" class="tab-view">
+      <div class="am-hero">
+        <div class="am-hero-top">
+          <div>
+            <div class="am-hero-title">Music</div>
+            <div id="amStats" style="font-size:12px;color:var(--text-dim);margin-top:2px">Hi-Res Lossless • Dolby Atmos Ready</div>
+          </div>
+          <button id="amDolbyPill" class="am-dolby-pill" onclick="openSheet('dolby')">◎ Dolby Atmos</button>
+        </div>
+        <div class="am-actions">
+          <button class="glass-btn accent" onclick="playAllMusic(false)">▶ Play All</button>
+          <button class="glass-btn primary" onclick="playAllMusic(true)">🔀 Shuffle</button>
+        </div>
+      </div>
+      <div id="musicChips" class="chips-row no-sb"></div>
+      <div style="padding:4px 14px 4px;font-size:15px;font-weight:800">Recently Played</div>
+      <div id="musicRecentShelf" class="am-shelf no-sb"></div>
+      <div style="padding:4px 14px 4px;font-size:15px;font-weight:800">Songs Library</div>
+      <div id="musicList" class="am-list"></div>
+    </section>
+
+    <!-- TAB 3: SEARCH -->
     <section id="tab-search" class="tab-view">
       <div class="search-bar-wrap">
         <div class="search-box">
@@ -933,7 +1005,7 @@
                 <span>Liked videos</span>
                 <span id="cntFav" class="lib-count">0</span>
               </button>
-              <button class="lib-tile" onclick="openHomeCategory('music')">
+              <button class="lib-tile" onclick="switchTab('music')">
                 <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
                 <span>Hi-Res Music</span>
                 <span id="cntMusic" class="lib-count">0</span>
@@ -961,8 +1033,11 @@
       <div id="miniTitle" class="mini-title">No media playing</div>
       <div id="miniSub" class="mini-sub">Tap to expand</div>
     </div>
-    <button class="icon-btn" onclick="togglePlay()" title="Play/Pause">
+    <button class="icon-btn" onclick="miniTogglePlay()" title="Play/Pause">
       <svg id="miniPlayIcon" width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+    </button>
+    <button class="icon-btn" onclick="miniNextTrack()" title="Next">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/></svg>
     </button>
     <button class="icon-btn" onclick="closeMiniPlayer()" title="Close">
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
@@ -973,6 +1048,10 @@
     <button class="nav-btn active" data-tab="home" onclick="switchTab('home')">
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>
       <span>Home</span>
+    </button>
+    <button class="nav-btn" data-tab="music" onclick="switchTab('music')">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+      <span>Music</span>
     </button>
     <button class="nav-btn" data-tab="search" onclick="switchTab('search')">
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
@@ -1007,7 +1086,7 @@
       <input id="csSearchInput" type="text" placeholder="Search settings..." oninput="renderCloudSettings()" />
     </div>
     <div id="csList" class="cs-list"></div>
-    <div class="cs-footer">v14.0 • TubeMX Pro • Hybrid Media3 ExoPlayer + FFmpeg Engine</div>
+    <div class="cs-footer">v15.0 • TubeMX Pro • Apple Music, Dolby Atmos &amp; 4K60 Media3 Engine</div>
   </div>
 
   <!-- =========================================================================
@@ -1266,13 +1345,14 @@
     const state = {
       tab: 'home',
       homeCat: 'all',
+      musicCat: 'all',
       filesCat: 'all',
       theme: safeGet('tmx12_theme', 'amoled'),
       profile: safeGet('tmx12_profile', { name: 'TubeMX User', sub: 'Apple TV & YouTube Glass Hub', avatar: '' }),
       prefs: Object.assign({
         skipSec: 10, autoNext: true, autoFs: false, touchGuard: true, ambient: true,
         enhanceDialogue: false, reduceLoud: false, pipedApi: '',
-        bgPlay: true, autoPip: true, loopMode: 'off', useNativeMedia3: true, preferFfmpeg: false
+        bgPlay: true, autoPip: true, loopMode: 'off', useNativeMedia3: true, preferFfmpeg: false, audioFxMode: 0
       }, safeGet('tmx12_prefs', {})),
       favs: safeGet('tmx12_favs', []),
       watchLater: safeGet('tmx12_wl', []),
@@ -1342,6 +1422,7 @@
       document.querySelectorAll('.tab-view').forEach(el => el.classList.toggle('active', el.id === 'tab-' + tab));
       document.querySelectorAll('.nav-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
       if (tab === 'home') renderHome();
+      if (tab === 'music') renderMusic();
       if (tab === 'search') renderSearch();
       if (tab === 'files') renderFiles();
       if (tab === 'you') renderYou();
@@ -1412,6 +1493,141 @@
       document.getElementById('homeFeed').innerHTML = list.length
         ? paginate(list, 'l')
         : `<div style="padding:36px 16px;text-align:center;color:var(--text-dim);font-size:14px">No media here. Paste a link above, open 🌐 Browser, or tap <strong>+</strong> to add files.</div>`;
+    }
+
+    const FX_LABELS = ['Lossless Direct', 'Dolby Atmos 3D', 'Dolby Digital Cinema', 'Apple Dialogue', 'Deep Bass Studio'];
+
+    function getMusicItems() {
+      return state.items.filter(it => it.type === 'audio');
+    }
+
+    function renderMusic() {
+      const songs = getMusicItems();
+      const st = document.getElementById('amStats');
+      if (st) st.textContent = `${songs.length} songs • ${FX_LABELS[state.prefs.audioFxMode || 0]}`;
+      const dp = document.getElementById('amDolbyPill');
+      if (dp) {
+        const fx = state.prefs.audioFxMode || 0;
+        dp.classList.toggle('on', fx !== 0);
+        dp.textContent = fx === 1 ? '◎ Dolby Atmos: ON' : (fx === 2 ? '◎ Dolby Digital: ON' : '◎ Dolby Atmos');
+      }
+
+      const cats = [
+        { id:'all', label:'All Songs' },
+        { id:'hires', label:'Hi-Res Lossless' },
+        { id:'flac', label:'FLAC / ALAC' },
+        { id:'mp3', label:'MP3 / AAC' }
+      ];
+      const ch = document.getElementById('musicChips');
+      if (ch) ch.innerHTML = cats.map(c => `<button class="chip ${state.musicCat===c.id?'active':''}" onclick="state.musicCat='${c.id}';renderMusic()">${c.label}</button>`).join('');
+
+      const recentShelf = document.getElementById('musicRecentShelf');
+      if (recentShelf) {
+        const rec = state.history.map(id => state.items.find(x => x.id === id && x.type === 'audio')).filter(Boolean);
+        const shelfList = rec.length ? rec.slice(0, 12) : songs.slice(0, 10);
+        recentShelf.innerHTML = shelfList.length
+          ? shelfList.map(it => `
+              <div class="am-sq-card" onclick="playById('${esc(it.id)}')">
+                <div class="am-sq-art">
+                  ${it.thumb ? `<img src="${esc(it.thumb)}" loading="lazy" alt="" onerror="this.remove()" />` : `<span style="font-size:32px">♫</span>`}
+                  <div class="v-badge-tl ${isHiResItem(it)?'hires':''}">${esc(it.format)}</div>
+                </div>
+                <div class="am-sq-title">${esc(it.title)}</div>
+                <div class="am-sq-sub">${esc(it.artist || it.folder || 'Music')}</div>
+              </div>`).join('')
+          : `<div style="padding:12px 2px;color:var(--text-dim);font-size:13px">Scan Phone or add FLAC, ALAC, Opus, MP3 songs.</div>`;
+      }
+
+      const filtered = songs.filter(it => {
+        const f = String(it.format || '').toUpperCase();
+        if (state.musicCat === 'hires') return isHiResItem(it);
+        if (state.musicCat === 'flac') return f === 'FLAC' || f === 'ALAC' || f === 'WAV';
+        if (state.musicCat === 'mp3') return f === 'MP3' || f === 'AAC' || f === 'M4A';
+        return true;
+      });
+      const listEl = document.getElementById('musicList');
+      if (listEl) {
+        listEl.innerHTML = filtered.length
+          ? filtered.slice(0, 120).map(it => `
+              <div class="am-row" onclick="playById('${esc(it.id)}')">
+                <div class="am-row-art">
+                  ${it.thumb ? `<img src="${esc(it.thumb)}" loading="lazy" alt="" onerror="this.remove()" />` : `♫`}
+                </div>
+                <div class="am-row-meta">
+                  <div class="am-row-title">${esc(it.title)}</div>
+                  <div class="am-row-sub">${isHiResItem(it) ? `<span class="am-lossless-tag">∿ ${esc(it.format)}</span>` : ''}${esc(it.artist || it.folder || 'Music')} • ${esc(it.duration || '--:--')}</div>
+                </div>
+                <button class="v-more" onclick="event.stopPropagation(); openCardMenu('${esc(it.id)}')">⋮</button>
+              </div>`).join('')
+          : `<div style="padding:24px;text-align:center;color:var(--text-dim);font-size:13.5px">No songs in this category.</div>`;
+      }
+    }
+
+    function playAllMusic(shuffle) {
+      const songs = getMusicItems();
+      if (!songs.length) { toast('No songs found — tap Scan Phone'); return; }
+      const list = shuffle ? [...songs].sort(() => Math.random() - 0.5) : songs;
+      syncQueueToNative(list);
+      playById(list[0].id);
+    }
+
+    function syncQueueToNative(list) {
+      if (!hasBridge() || typeof window.AndroidBridge.setPlaybackQueue !== 'function') return;
+      try {
+        const payload = (list || state.items).filter(x => x.source !== 'demo' && x.source !== 'yt').slice(0, 200).map(x => ({
+          id: x.id, url: x.contentUri || x.url || '', title: x.title || 'Media',
+          artist: x.artist || x.folder || 'TubeMX Pro', folder: x.folder || 'Local',
+          format: x.format || 'MEDIA', thumb: x.thumb || '', isAudio: x.type === 'audio'
+        }));
+        window.AndroidBridge.setPlaybackQueue(JSON.stringify(payload));
+      } catch (e) {}
+    }
+
+    let nativeEngineActive = false;
+
+    window.onNativeEngineState = function (st) {
+      if (!st) return;
+      nativeEngineActive = !!st.active;
+      const mp = document.getElementById('miniPlayer');
+      if (!nativeEngineActive) {
+        if (!curItem || (curItem.source !== 'demo' && curItem.source !== 'yt')) {
+          mp.classList.remove('show');
+        }
+        return;
+      }
+      if (st.id && st.dur > 0) {
+        const pct = Math.min(100, Math.round((st.pos / st.dur) * 100));
+        state.resumeTime[st.id] = (pct >= 96) ? 0 : Math.floor(st.pos);
+        state.progress[st.id] = pct;
+        safeSet('tmx12_resume', state.resumeTime);
+        safeSet('tmx12_prog', state.progress);
+      }
+      if (typeof st.fxMode === 'number') {
+        state.prefs.audioFxMode = st.fxMode;
+        safeSet('tmx12_prefs', state.prefs);
+      }
+      document.getElementById('miniTitle').textContent = st.title || 'TubeMX Pro';
+      document.getElementById('miniSub').textContent = (st.artist || 'Playing') + (st.audioOnly ? ' • Apple Music' : ' • Media3');
+      const mt = document.getElementById('miniThumb');
+      mt.innerHTML = st.thumb
+        ? `<img src="${esc(st.thumb)}" alt="" onerror="this.remove()" />`
+        : `<svg width="20" height="20" viewBox="0 0 24 24" fill="var(--accent)"><path d="M9 18V5l12-2v13"/></svg>`;
+      document.getElementById('miniPlayIcon').innerHTML = st.playing
+        ? '<path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/>'
+        : '<path d="M8 5v14l11-7z"/>';
+      if (!playerModal.classList.contains('open')) mp.classList.add('show');
+      if (state.tab === 'music') renderMusic();
+    };
+
+    function miniTogglePlay() {
+      if (nativeEngineActive && hasBridge() && typeof window.AndroidBridge.nativeMediaCommand === 'function') {
+        window.AndroidBridge.nativeMediaCommand('toggle');
+      } else { togglePlay(); }
+    }
+    function miniNextTrack() {
+      if (nativeEngineActive && hasBridge() && typeof window.AndroidBridge.nativeMediaCommand === 'function') {
+        window.AndroidBridge.nativeMediaCommand('next');
+      } else { playNext(false); }
     }
 
     function renderSearch() {
@@ -1532,11 +1748,12 @@
             duration: typeof it.duration === 'number' ? fmtTime(it.duration) : (it.duration || '--:--'),
             size: it.size || 'Local',
             folder: it.folder || 'Phone Storage',
+            artist: it.artist || '',
             thumb: it.thumb || null
           };
         });
         state.items = mapped.concat(state.items);
-        renderHome(); renderFiles(); renderYou();
+        renderHome(); renderMusic(); renderFiles(); renderYou();
         toast(`Loaded ${mapped.length} local media files`);
       } catch (e) {}
     };
@@ -1763,19 +1980,22 @@
       curItem = it;
       state.history = [it.id, ...state.history.filter(x => x !== it.id)].slice(0, 40);
       safeSet('tmx12_hist', state.history);
+      const qList = it.type === 'audio' ? getMusicItems() : state.items.filter(x => x.type === 'video' && x.source !== 'demo');
+      syncQueueToNative(qList.length ? qList : state.items);
       try {
         window.AndroidBridge.openNativePlayer(
           it.id,
           playUrl,
           it.title || 'TubeMX Pro',
-          (it.folder || 'Local') + ' • ' + (it.format || 'MEDIA'),
+          it.artist || ((it.folder || 'Local') + ' • ' + (it.format || 'MEDIA')),
           it.thumb || '',
           it.type === 'audio',
           state.resumeTime[it.id] || 0,
           state.prefs.skipSec || 10,
           !!state.prefs.bgPlay,
           !!state.prefs.autoPip,
-          !!state.prefs.preferFfmpeg
+          !!state.prefs.preferFfmpeg,
+          state.prefs.audioFxMode || 0
         );
         return true;
       } catch (e) { return false; }
@@ -1900,6 +2120,10 @@
     }
 
     function expandPlayer() {
+      if (nativeEngineActive && hasBridge() && typeof window.AndroidBridge.reopenNativePlayer === 'function') {
+        window.AndroidBridge.reopenNativePlayer();
+        return;
+      }
       playerModal.classList.add('open');
       document.body.classList.add('no-scroll');
       document.getElementById('miniPlayer').classList.remove('show');
@@ -1919,6 +2143,12 @@
     }
 
     function closeMiniPlayer() {
+      if (nativeEngineActive && hasBridge() && typeof window.AndroidBridge.nativeMediaCommand === 'function') {
+        window.AndroidBridge.nativeMediaCommand('stop');
+        nativeEngineActive = false;
+        document.getElementById('miniPlayer').classList.remove('show');
+        return;
+      }
       saveResumeNow(true);
       removeYtEmbed();
       stopDemoLoop();
@@ -2836,6 +3066,18 @@
             </div>
             ${state.repos.map((r, i) => `<div class="s-row"><span class="s-row-l" style="font-size:13px">${esc(r.name)}</span><button style="color:var(--accent);font-size:12px;font-weight:700" onclick="state.repos.splice(${i},1);safeSet('tmx12_repos',state.repos);openSheet('extensions')">Remove</button></div>`).join('')}
           </div>`;
+      } else if (view === 'dolby') {
+        title.textContent = 'Dolby Atmos & Spatial Audio';
+        const fx = state.prefs.audioFxMode || 0;
+        body.innerHTML = `
+          <div class="s-pad">
+            <div style="font-size:12.5px;color:var(--text-dim);line-height:1.45">Works across both Video Player &amp; Apple Music Player with native Media3 + FFmpeg (AC3 / E-AC3 / Dolby Atmos / Lossless FLAC).</div>
+            ${FX_LABELS.map((lbl, i) => `
+              <button class="s-row" onclick="state.prefs.audioFxMode=${i};safeSet('tmx12_prefs',state.prefs);if(hasBridge()&&window.AndroidBridge.setAudioFxMode)window.AndroidBridge.setAudioFxMode(${i});renderMusic();toast('Audio: ${lbl}');closeSheet()">
+                <span class="s-row-l">${fx===i?'✓ ':'  '}${lbl}</span>
+              </button>`).join('')}
+            ${hasBridge() ? `<button class="glass-btn primary" onclick="window.AndroidBridge.openSystemSoundSettings();closeSheet()">⚙ Open Phone Dolby Atmos Settings</button>` : ''}
+          </div>`;
       } else if (view === 'sleep') {
         title.textContent = 'Sleep Timer';
         body.innerHTML = `
@@ -2860,6 +3102,7 @@
             <button class="s-row" onclick="state.prefs.autoNext=!state.prefs.autoNext;safeSet('tmx12_prefs',state.prefs);openSheet('general')"><span class="s-row-l">Auto-Play Next</span><span class="s-row-r">${state.prefs.autoNext?'ON':'OFF'}</span></button>
             <button class="s-row" onclick="state.prefs.useNativeMedia3=!state.prefs.useNativeMedia3;safeSet('tmx12_prefs',state.prefs);toast('Native Media3 + FFmpeg: '+(state.prefs.useNativeMedia3?'ON':'OFF'));openSheet('general')"><span class="s-row-l">⚡ Native Media3 + FFmpeg Player</span><span class="s-row-r" style="color:var(--accent);font-weight:700">${state.prefs.useNativeMedia3?'ON':'OFF'}</span></button>
             <button class="s-row" onclick="state.prefs.preferFfmpeg=!state.prefs.preferFfmpeg;safeSet('tmx12_prefs',state.prefs);toast('Decoder: '+(state.prefs.preferFfmpeg?'FFmpeg Prefer':'HW+ Auto FFmpeg'));openSheet('general')"><span class="s-row-l">🎛 Default Decoder Mode</span><span class="s-row-r">${state.prefs.preferFfmpeg?'FFmpeg Prefer':'HW+ Auto'}</span></button>
+            <button class="s-row" onclick="openSheet('dolby')"><span class="s-row-l">◎ Dolby Atmos &amp; Spatial Audio</span><span class="s-row-r" style="color:var(--accent);font-weight:700">${FX_LABELS[state.prefs.audioFxMode || 0]} ›</span></button>
             <button class="s-row" onclick="toggleBgPlay();openSheet('general')"><span class="s-row-l">Background Play (Audio &amp; Screen-Off)</span><span class="s-row-r" style="color:var(--accent);font-weight:700">${state.prefs.bgPlay?'ON':'OFF'}</span></button>
             <button class="s-row" onclick="state.prefs.autoPip=!state.prefs.autoPip;safeSet('tmx12_prefs',state.prefs);syncNativePlayback(true);openSheet('general')"><span class="s-row-l">Auto Picture-in-Picture on Home</span><span class="s-row-r" style="color:var(--accent);font-weight:700">${state.prefs.autoPip?'ON':'OFF'}</span></button>
             <button class="s-row" onclick="state.prefs.ambient=!state.prefs.ambient;safeSet('tmx12_prefs',state.prefs);openSheet('general')"><span class="s-row-l">Dual Ambient Mode (Top + Bottom)</span><span class="s-row-r">${state.prefs.ambient?'ON':'OFF'}</span></button>
