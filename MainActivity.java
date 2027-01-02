@@ -592,6 +592,7 @@ public class MainActivity extends Activity {
         rootLayout.addView(web, new FrameLayout.LayoutParams(-1, -1));
         setContentView(rootLayout);
         web.loadUrl("https://cineglass.app/index.html");
+        CastHelper.init(this);
         if (state == null) handleShared(getIntent());
     }
 
@@ -1478,6 +1479,11 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void pickFolder() {
             runOnUiThread(() -> startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), REQ_TREE));
+        }
+
+        @JavascriptInterface
+        public void openCast() {
+            runOnUiThread(() -> CastHelper.show(MainActivity.this));
         }
 
         @JavascriptInterface
