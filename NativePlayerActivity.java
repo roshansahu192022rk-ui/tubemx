@@ -1003,6 +1003,7 @@ public class NativePlayerActivity extends Activity implements MainActivity.Playe
         tLp.leftMargin = dp(10); tLp.rightMargin = dp(6);
         topBar.addView(vTitleView, tLp);
         topBar.addView(makePillBtn("📺", v -> CastHelper.show(this)));
+        topBar.addView(makePillBtn("⋯", v -> showTools()));
 
         addRowGap(topBar, makePillBtn("Audio", v -> showAudioTrackDialog()));
         addRowGap(topBar, makePillBtn("CC", v -> showSubtitleDialog()));
@@ -1914,9 +1915,87 @@ public class NativePlayerActivity extends Activity implements MainActivity.Playe
         }).start();
     }
 
+    // ===== Tools: A-B repeat, screenshot, live caption =====
+    private long loopA = -1, loopB = -1;
+    private String loopMedia = "";
+    private final Runnable loopTick = new Runnable() {
+        @Override public void run() {
+            ExoPlayer p = getPlayer();
+            if (p == null || loopB < 0 || !loopMedia.equals(String.valueOf(MainActivity.sharedId))) { loopA = loopB = -1; return; }
+            if (p.getCurrentPosition() >= loopB || p.getCurrentPosition() < loopA - 1500) p.seekTo(loopA);
+            handler.postDelayed(this, 200);
+        }
+    };
+
+    private void showTools() {
+        String ab = loopA < 0 ? "A-B repeat: shuru (A) yahan" : loopB < 0 ? "A-B repeat: khatam (B) yahan" : "A-B repeat band karein";
+        new android.app.AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setItems(new String[]{ab, "Screenshot lein", "Live Caption (auto subtitle)", "Audio delay: " + MainActivity.audioDelayMs + " ms"}, (d, which) -> {
+                    if (which == 0) markLoop();
+                    else if (which == 1) takeScreenshot();
+                    else if (which == 2) openLiveCaption();
+                    else pickDelay();
+                }).show();
+    }
+
+    private void pickDelay() {
+        final int[] ms = {-1000, -500, -300, -200, -100, 0, 100, 200, 300, 500, 1000};
+        String[] names = new String[ms.length];
+        for (int i = 0; i < ms.length; i++) names[i] = ms[i] == 0 ? "Normal" : ms[i] > 0 ? "Awaaz " + ms[i] + " ms der se" : "Awaaz " + -ms[i] + " ms pehle";
+        new android.app.AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert).setTitle("Audio delay")
+                .setItems(names, (d, w) -> {
+                    MainActivity.audioDelayMs = ms[w];
+                    ExoPlayer p = getPlayer();
+                    if (p != null) p.seekTo(p.getCurrentPosition());
+                    showOsd(names[w]);
+                }).show();
+    }
+
+    private void markLoop() {
+        ExoPlayer p = getPlayer();
+        if (p == null) return;
+        if (!loopMedia.equals(String.valueOf(MainActivity.sharedId))) loopA = loopB = -1;
+        if (loopA < 0) { loopA = p.getCurrentPosition(); loopMedia = String.valueOf(MainActivity.sharedId); showOsd("A set hua"); }
+        else if (loopB < 0 && p.getCurrentPosition() > loopA + 1000) { loopB = p.getCurrentPosition(); handler.post(loopTick); showOsd("A-B repeat chalu"); }
+        else { loopA = loopB = -1; handler.removeCallbacks(loopTick); showOsd("A-B repeat band"); }
+    }
+
+    private void takeScreenshot() {
+        android.view.SurfaceView view = colorModeIdx == 0 ? surfaceView : textureView;
+        if (view == null || view.getWidth() == 0) { showOsd("Video nahi mila"); return; }
+        final android.graphics.Bitmap bmp = android.graphics.Bitmap.createBitmap(view.getWidth(), view.getHeight(), android.graphics.Bitmap.Config.ARGB_8888);
+        android.view.PixelCopy.request(view, bmp, result -> {
+            if (result != android.view.PixelCopy.SUCCESS) { showOsd("Screenshot nahi ho paya"); return; }
+            try {
+                android.content.ContentValues v = new android.content.ContentValues();
+                v.put("_display_name", "CineGlass_" + System.currentTimeMillis() + ".jpg");
+                v.put("mime_type", "image/jpeg");
+                if (android.os.Build.VERSION.SDK_INT >= 29) v.put("relative_path", "Pictures/CineGlass");
+                android.net.Uri u = getContentResolver().insert(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v);
+                try (java.io.OutputStream out = getContentResolver().openOutputStream(u)) {
+                    bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 92, out);
+                }
+                showOsd("Screenshot Gallery me save hua");
+            } catch (Exception e) {
+                showOsd("Screenshot save nahi hua");
+            }
+        }, handler);
+    }
+
+    private void openLiveCaption() {
+        try {
+            startActivity(new android.content.Intent("com.android.settings.action.live_caption"));
+        } catch (Exception e) {
+            android.widget.Toast.makeText(this, "Volume button dabakar Live Caption icon dhoondhein", android.widget.Toast.LENGTH_LONG).show();
+            startActivity(new android.content.Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS));
+        }
+    }
+
     private String cleanTitleForSearch(String raw) {
         if (raw == null) return "";
         String s = raw.replaceAll("\\.[a-zA-Z0-9]{2,4}$", "");
+        // shuru ka track number ("01 - ", "12. ", "[3] ", "05 ") hatao; "3 Idiots" ya "1917" jaise naam rehne do
+        s = s.replaceFirst("^\\s*(\\[\\d{1,3}\\]|\\d{1,3}(\\s*[.)_]|\\s+-|-(?=\\s))|0\\d\\s)[\\s.\\-]*(?=\\D)", "");
         s = s.replaceAll("(?i)(mix\\s*-|8k|4k|uhd|remastered|full\\s*video\\s*song|full\\s*movie|in\\s*hindi|official\\s*video|lyrical|hd|1080p|2160p|720p|web-?dl|bluray|x264|x265|hevc|dolby\\s*atmos|lossless|hi-?res|\\[.*?\\]|\\(.*?\\))", " ");
         s = s.replaceAll("[|•_\\-]+", " ").replaceAll("\\s+", " ").trim();
         return s.length() > 60 ? s.substring(0, 60).trim() : s;
