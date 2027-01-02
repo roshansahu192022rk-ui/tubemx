@@ -990,6 +990,7 @@
         <div style="font-size:16px;font-weight:800">Local Media Manager</div>
         <div class="files-actions">
           <button class="glass-btn primary" onclick="scanPhoneMedia()">Scan Phone</button>
+          <button class="glass-btn" onclick="window.AndroidBridge && window.AndroidBridge.pickFolder()">Pen drive / Folder</button>
           <button class="glass-btn accent" onclick="triggerAddFiles()">+ Add Media</button>
           <button class="glass-btn" onclick="triggerAnyFiles()">Browse (*/*)</button>
         </div>
