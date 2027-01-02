@@ -280,6 +280,20 @@ jobs:
               act.set(a("launchMode"), "singleTask")
               act.set(a("configChanges"), cfg_full)
 
+          # "Share" aur "Open with" me app dikhane ke liye
+          for act in app.findall("activity"):
+              if not act.get(a("name"), "").endswith("MainActivity"):
+                  continue
+              act.set(a("exported"), "true")
+              for action, schemes in (("VIEW", ("content", "file", "http", "https")), ("SEND", ()), ("SEND_MULTIPLE", ())):
+                  flt = ET.SubElement(act, "intent-filter")
+                  ET.SubElement(flt, "action", {a("name"): "android.intent.action." + action})
+                  ET.SubElement(flt, "category", {a("name"): "android.intent.category.DEFAULT"})
+                  for sc in schemes:
+                      ET.SubElement(flt, "data", {a("scheme"): sc})
+                  for mt in ("video/*", "audio/*", "application/x-matroska"):
+                      ET.SubElement(flt, "data", {a("mimeType"): mt})
+
           if not any(x.get(a("name")) == ".NativePlayerActivity" for x in app.findall("activity")):
               ET.SubElement(app, "activity", {
                   a("name"): ".NativePlayerActivity",
