@@ -1002,6 +1002,7 @@ public class NativePlayerActivity extends Activity implements MainActivity.Playe
         LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         tLp.leftMargin = dp(10); tLp.rightMargin = dp(6);
         topBar.addView(vTitleView, tLp);
+        topBar.addView(makePillBtn("📺", v -> CastHelper.show(this)));
 
         addRowGap(topBar, makePillBtn("Audio", v -> showAudioTrackDialog()));
         addRowGap(topBar, makePillBtn("CC", v -> showSubtitleDialog()));
