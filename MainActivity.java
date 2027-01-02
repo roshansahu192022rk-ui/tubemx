@@ -592,6 +592,7 @@ public class MainActivity extends Activity {
         rootLayout.addView(web, new FrameLayout.LayoutParams(-1, -1));
         setContentView(rootLayout);
         web.loadUrl("https://cineglass.app/index.html");
+        if (state == null) handleShared(getIntent());
     }
 
     @Override
@@ -602,8 +603,114 @@ public class MainActivity extends Activity {
         });
     }
 
+    // ===== Gallery/File Manager se "Share" ya "Open with" =====
+    private static final int REQ_TREE = 7311;
+
+    private String displayName(Uri u) {
+        try (Cursor c = getContentResolver().query(u, new String[]{android.provider.OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            if (c != null && c.moveToFirst() && c.getString(0) != null) return c.getString(0);
+        } catch (Exception ignored) {}
+        String last = u.getLastPathSegment();
+        return last != null ? last : "Video";
+    }
+
+    @SuppressWarnings("deprecation")
+    private void handleShared(Intent in) {
+        if (in == null || in.getAction() == null || (in.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return;
+        List<Uri> uris = new ArrayList<>();
+        if (Intent.ACTION_VIEW.equals(in.getAction()) && in.getData() != null) {
+            uris.add(in.getData());
+        } else if (Intent.ACTION_SEND.equals(in.getAction())) {
+            Uri u = in.getParcelableExtra(Intent.EXTRA_STREAM);
+            if (u != null) uris.add(u);
+        } else if (Intent.ACTION_SEND_MULTIPLE.equals(in.getAction())) {
+            ArrayList<Uri> many = in.getParcelableArrayListExtra(Intent.EXTRA_STREAM);
+            if (many != null) uris.addAll(many);
+        }
+        if (uris.isEmpty()) return;
+
+        List<QueueTrack> list = new ArrayList<>();
+        for (Uri u : uris) {
+            QueueTrack t = new QueueTrack();
+            String type = getContentResolver().getType(u);
+            if (type == null) type = in.getType();
+            String name = displayName(u);
+            t.id = "share-" + u;
+            t.url = u.toString();
+            t.title = name;
+            t.artist = "";
+            t.folder = "Shared";
+            t.format = "MEDIA";
+            t.thumb = "";
+            t.isAudio = type != null && type.startsWith("audio/");
+            list.add(t);
+        }
+        synchronized (sharedQueue) { sharedQueue.clear(); sharedQueue.addAll(list); }
+        QueueTrack f = list.get(0);
+        startPlaybackInService(this, f.id, f.url, f.title, "", "", f.isAudio, 0, 10,
+                true, false, false, sharedFxMode, false, "");
+        Intent player = new Intent(this, NativePlayerActivity.class);
+        player.putExtra(NativePlayerActivity.EXTRA_ATTACH_EXISTING, true);
+        startActivity(player);
+        setIntent(new Intent());
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleShared(intent);
+    }
+
+    // ===== Pen drive / SD card / koi bhi folder =====
+    private void addSavedFolders(JSONArray out) {
+        for (android.content.UriPermission p : getContentResolver().getPersistedUriPermissions()) {
+            Uri tree = p.getUri();
+            if (!p.isReadPermission() || !android.provider.DocumentsContract.isTreeUri(tree)) continue;
+            try {
+                walk(out, tree, android.provider.DocumentsContract.getTreeDocumentId(tree), "USB / Folder", 0);
+            } catch (Exception ignored) {
+                // pen drive nikali hui hai
+            }
+        }
+    }
+
+    private void walk(JSONArray out, Uri tree, String docId, String folder, int depth) throws Exception {
+        if (depth > 8 || out.length() > 20000) return;
+        Uri kids = android.provider.DocumentsContract.buildChildDocumentsUriUsingTree(tree, docId);
+        try (Cursor c = getContentResolver().query(kids, new String[]{"document_id", "_display_name", "mime_type", "_size"}, null, null, null)) {
+            while (c != null && c.moveToNext()) {
+                String id = c.getString(0), name = c.getString(1), mime = c.getString(2);
+                if (id == null || name == null || name.startsWith(".")) continue;
+                if (android.provider.DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)) {
+                    walk(out, tree, id, name, depth + 1);
+                    continue;
+                }
+                String low = name.toLowerCase(Locale.ROOT);
+                boolean video = (mime != null && mime.startsWith("video/")) || low.matches(".*\\.(mkv|mp4|webm|avi|mov|ts|m4v|3gp|flv)");
+                boolean audio = !video && ((mime != null && mime.startsWith("audio/")) || low.matches(".*\\.(mp3|flac|m4a|aac|wav|opus|ogg)"));
+                if (!video && !audio) continue;
+                out.put(new JSONObject()
+                        .put("name", name)
+                        .put("duration", "--:--")
+                        .put("size", fmtBytes(c.getLong(3)))
+                        .put("sizeBytes", c.getLong(3))
+                        .put("folder", folder)
+                        .put("type", video ? "video" : "audio")
+                        .put("url", android.provider.DocumentsContract.buildDocumentUriUsingTree(tree, id).toString()));
+            }
+        }
+    }
+
     @Override
     protected void onActivityResult(int req, int res, Intent data) {
+        if (req == REQ_TREE) {
+            if (res == RESULT_OK && data != null && data.getData() != null) {
+                getContentResolver().takePersistableUriPermission(data.getData(), Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                new Bridge().scanLocalMedia();
+            }
+            return;
+        }
         if (req != REQ_FILE_PICKER || picker == null) return;
         Uri[] out;
         if (res == RESULT_OK && data != null && data.getClipData() != null) {
@@ -1362,9 +1469,15 @@ public class MainActivity extends Activity {
                 JSONArray out = new JSONArray();
                 addMedia(out, MediaStore.Video.Media.EXTERNAL_CONTENT_URI, "video");
                 addMedia(out, MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, "audio");
+                addSavedFolders(out);
                 String js = "window.onLocalMediaScanned(" + JSONObject.quote(out.toString()) + ")";
                 runOnUiThread(() -> web.evaluateJavascript(js, null));
             });
+        }
+
+        @JavascriptInterface
+        public void pickFolder() {
+            runOnUiThread(() -> startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), REQ_TREE));
         }
 
         @JavascriptInterface
