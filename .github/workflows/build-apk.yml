@@ -36,6 +36,7 @@ jobs:
           mkdir -p android/app/src/main/java/com/cineglass/player
           cp MainActivity.java android/app/src/main/java/com/cineglass/player/MainActivity.java
           cp NativePlayerActivity.java android/app/src/main/java/com/cineglass/player/NativePlayerActivity.java
+          cp CastHelper.java android/app/src/main/java/com/cineglass/player/CastHelper.java
           python3 - << 'PY'
           import math, os, re, struct, urllib.request, xml.etree.ElementTree as ET, zlib
 
@@ -125,6 +126,8 @@ jobs:
               f"    implementation 'androidx.media3:media3-datasource:{m3_ver}'\n"
               f"    implementation 'androidx.media3:media3-ui:{m3_ver}'\n"
               f"    implementation 'androidx.media3:media3-common:{m3_ver}'\n"
+              f"    implementation 'com.google.android.gms:play-services-cast-framework:21.5.0'\n"
+              f"    implementation 'androidx.mediarouter:mediarouter:1.7.0'\n"
               + ff_line
           )
           if "media3-exoplayer" not in g:
@@ -293,6 +296,10 @@ jobs:
                       ET.SubElement(flt, "data", {a("scheme"): sc})
                   for mt in ("video/*", "audio/*", "application/x-matroska"):
                       ET.SubElement(flt, "data", {a("mimeType"): mt})
+
+          md = ET.SubElement(app, "meta-data")
+          md.set(a("name"), "com.google.android.gms.cast.framework.OPTIONS_PROVIDER_CLASS_NAME")
+          md.set(a("value"), "com.cineglass.player.CastHelper$Options")
 
           if not any(x.get(a("name")) == ".NativePlayerActivity" for x in app.findall("activity")):
               ET.SubElement(app, "activity", {
