@@ -138,6 +138,29 @@ public class MainActivity extends Activity {
 
     // Shared Service-Owned Engine State
     public static volatile ExoPlayer sharedPlayer;
+    public static volatile int audioDelayMs = 0;
+
+    /** + ms: awaaz der se (silence jodo); - ms: awaaz pehle (shuru ke sample chhodo). Seek par lagta hai. */
+    static class DelayProcessor extends androidx.media3.common.audio.BaseAudioProcessor {
+        private long pending; // frames
+        @Override protected AudioFormat onConfigure(AudioFormat in) { return in; }
+        @Override protected void onFlush() { pending = (long) audioDelayMs * inputAudioFormat.sampleRate / 1000; }
+        @Override public void queueInput(java.nio.ByteBuffer in) {
+            int frame = inputAudioFormat.bytesPerFrame;
+            if (pending < 0) {
+                int skip = (int) Math.min(-pending, in.remaining() / frame);
+                in.position(in.position() + skip * frame);
+                pending += skip;
+            }
+            int silence = pending > 0 ? (int) pending * frame : 0;
+            pending = Math.min(pending, 0);
+            if (silence + in.remaining() == 0) return;
+            java.nio.ByteBuffer out = replaceOutputBuffer(silence + in.remaining());
+            out.put(new byte[silence]);
+            out.put(in);
+            out.flip();
+        }
+    }
     public static final List<QueueTrack> sharedQueue = Collections.synchronizedList(new ArrayList<>());
     public static volatile int sharedQueueIndex = -1;
     public static volatile String sharedId = "";
@@ -323,6 +346,17 @@ public class MainActivity extends Activity {
             if (reqParts.length < 2) return;
             String path = reqParts[1];
 
+            if (path.matches("/" + key + "/thumb/doc/[A-Za-z0-9_-]+")) {
+                byte[] jpg = docThumb(Uri.parse(new String(android.util.Base64.decode(
+                        path.substring(path.lastIndexOf('/') + 1), android.util.Base64.URL_SAFE), "UTF-8")));
+                OutputStream out = s.getOutputStream();
+                out.write(((jpg == null ? "HTTP/1.1 404 Not Found\r\nContent-Length: 0" : "HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: " + jpg.length)
+                        + "\r\nCache-Control: max-age=86400\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n").getBytes("UTF-8"));
+                if (jpg != null) out.write(jpg);
+                out.flush();
+                return;
+            }
+
             if (path.matches("/" + key + "/thumb/(video|audio)/[0-9]+")) {
                 String kind = path.contains("/thumb/audio/") ? "audio" : "video";
                 String idStr = path.substring(path.lastIndexOf('/') + 1);
@@ -376,6 +410,36 @@ public class MainActivity extends Activity {
                 }
             }
         } catch (Exception ignored) {}
+    }
+
+    // pen drive / folder ki file ka thumbnail: ek baar banta hai, phir cache se
+    private synchronized byte[] docThumb(Uri file) {
+        java.io.File cached = new java.io.File(getCacheDir(), "th_" + Integer.toHexString(file.toString().hashCode()) + ".jpg");
+        if (cached.exists()) {
+            try (java.io.DataInputStream in = new java.io.DataInputStream(new java.io.FileInputStream(cached))) {
+                byte[] b = new byte[(int) cached.length()];
+                in.readFully(b);
+                return b;
+            } catch (Exception ignored) {}
+        }
+        android.media.MediaMetadataRetriever r = new android.media.MediaMetadataRetriever();
+        try {
+            r.setDataSource(this, file);
+            byte[] art = r.getEmbeddedPicture();
+            Bitmap bmp = art != null ? android.graphics.BitmapFactory.decodeByteArray(art, 0, art.length)
+                    : r.getFrameAtTime(10_000_000L);
+            if (bmp == null) return null;
+            int w = Math.min(480, bmp.getWidth());
+            Bitmap small = Bitmap.createScaledBitmap(bmp, w, Math.max(1, bmp.getHeight() * w / bmp.getWidth()), true);
+            ByteArrayOutputStream baos = new ByteArrayOutputStream();
+            small.compress(Bitmap.CompressFormat.JPEG, 80, baos);
+            try (java.io.FileOutputStream f = new java.io.FileOutputStream(cached)) { f.write(baos.toByteArray()); }
+            return baos.toByteArray();
+        } catch (Exception e) {
+            return null;
+        } finally {
+            try { r.release(); } catch (Exception ignored) {}
+        }
     }
 
     private byte[] loadThumbJpeg(Uri file, boolean square) {
@@ -698,16 +762,71 @@ public class MainActivity extends Activity {
                         .put("sizeBytes", c.getLong(3))
                         .put("folder", folder)
                         .put("type", video ? "video" : "audio")
-                        .put("url", android.provider.DocumentsContract.buildDocumentUriUsingTree(tree, id).toString()));
+                        .put("url", android.provider.DocumentsContract.buildDocumentUriUsingTree(tree, id).toString())
+                        .put("thumb", "http://127.0.0.1:" + port + "/" + key + "/thumb/doc/" + android.util.Base64.encodeToString(
+                                android.provider.DocumentsContract.buildDocumentUriUsingTree(tree, id).toString().getBytes("UTF-8"),
+                                android.util.Base64.URL_SAFE | android.util.Base64.NO_WRAP | android.util.Base64.NO_PADDING)));
             }
         }
     }
 
+    // ===== Delete / Rename =====
+    private static final int REQ_FILE = 7322;
+    private Uri pendingUri;
+    private String pendingName;
+
+    private void changeFile(String url, String newName) {
+        pendingUri = Uri.parse(url);
+        pendingName = newName;
+        try {
+            if ("media".equals(pendingUri.getAuthority()) && Build.VERSION.SDK_INT >= 30) {
+                List<Uri> one = java.util.Collections.singletonList(pendingUri);
+                android.app.PendingIntent ask = newName == null
+                        ? android.provider.MediaStore.createDeleteRequest(getContentResolver(), one)
+                        : android.provider.MediaStore.createWriteRequest(getContentResolver(), one);
+                startIntentSenderForResult(ask.getIntentSender(), REQ_FILE, null, 0, 0, 0);
+                return;
+            }
+            if (android.provider.DocumentsContract.isDocumentUri(this, pendingUri)) {
+                if (newName == null) android.provider.DocumentsContract.deleteDocument(getContentResolver(), pendingUri);
+                else android.provider.DocumentsContract.renameDocument(getContentResolver(), pendingUri, newName);
+            } else if (newName == null) {
+                getContentResolver().delete(pendingUri, null, null);
+            } else {
+                applyRename();
+            }
+            fileDone(true);
+        } catch (Exception e) {
+            fileDone(false);
+        }
+    }
+
+    private void applyRename() {
+        android.content.ContentValues v = new android.content.ContentValues();
+        v.put("_display_name", pendingName);
+        getContentResolver().update(pendingUri, v, null, null);
+    }
+
+    private void fileDone(boolean ok) {
+        android.widget.Toast.makeText(this, ok ? "Ho gaya" : "Nahi ho paya. Folder dobara jodein.", android.widget.Toast.LENGTH_SHORT).show();
+        if (ok) new Bridge().scanLocalMedia();
+    }
+
     @Override
     protected void onActivityResult(int req, int res, Intent data) {
+        if (req == REQ_FILE) {
+            if (res != RESULT_OK) return;
+            try {
+                if (pendingName != null) applyRename();
+                fileDone(true);
+            } catch (Exception e) {
+                fileDone(false);
+            }
+            return;
+        }
         if (req == REQ_TREE) {
             if (res == RESULT_OK && data != null && data.getData() != null) {
-                getContentResolver().takePersistableUriPermission(data.getData(), Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                getContentResolver().takePersistableUriPermission(data.getData(), Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
                 new Bridge().scanLocalMedia();
             }
             return;
@@ -852,7 +971,16 @@ public class MainActivity extends Activity {
         public void ensureExoPlayer() {
             if (sharedPlayer != null) return;
 
-            DefaultRenderersFactory rf = new DefaultRenderersFactory(this)
+            DefaultRenderersFactory rf = new DefaultRenderersFactory(this) {
+                        @Override
+                        protected androidx.media3.exoplayer.audio.AudioSink buildAudioSink(Context c, boolean floatOut, boolean trackParams) {
+                            return new androidx.media3.exoplayer.audio.DefaultAudioSink.Builder(c)
+                                    .setEnableFloatOutput(floatOut)
+                                    .setEnableAudioTrackPlaybackParams(trackParams)
+                                    .setAudioProcessors(new androidx.media3.common.audio.AudioProcessor[]{new DelayProcessor()})
+                                    .build();
+                        }
+                    }
                     .setExtensionRendererMode(sharedPreferFfmpeg
                             ? DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER
                             : DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
@@ -933,6 +1061,10 @@ public class MainActivity extends Activity {
 
                 @Override
                 public void onPlayerError(PlaybackException error) {
+                    if (sharedPreferFfmpeg) {
+                        android.widget.Toast.makeText(getApplicationContext(), "Ye file nahi chal payi: " + error.getErrorCodeName(),
+                                android.widget.Toast.LENGTH_LONG).show();
+                    }
                     if (!sharedPreferFfmpeg) {
                         sharedPreferFfmpeg = true;
                         long pos = Math.max(0L, p.getCurrentPosition());
@@ -1484,6 +1616,11 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void openCast() {
             runOnUiThread(() -> CastHelper.show(MainActivity.this));
+        }
+
+        @JavascriptInterface
+        public void changeFile(String url, String newName) {
+            runOnUiThread(() -> MainActivity.this.changeFile(url, newName == null || newName.isEmpty() ? null : newName));
         }
 
         @JavascriptInterface
