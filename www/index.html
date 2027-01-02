@@ -3675,5 +3675,14 @@
       }
     });
   </script>
+<script>
+(() => {
+  const B = window.AndroidBridge;
+  if (!B || !B.openCast) return;
+  const sheet = openSheet;
+  openSheet = v => v === 'cast' ? B.openCast() : sheet(v);
+  startCast = () => B.openCast();
+})();
+</script>
 </body>
 </html>
