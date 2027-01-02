@@ -3684,5 +3684,93 @@
   startCast = () => B.openCast();
 })();
 </script>
+<style>
+#pick{position:fixed;inset:0;z-index:9999;background:#000a;display:flex;align-items:flex-end}
+#pick>div{width:100%;max-height:70vh;overflow:auto;background:#1c1c1f;color:#fff;border-radius:22px 22px 0 0;padding:12px}
+#pick button,#mine button{display:block;width:100%;text-align:left;padding:14px;margin:4px 0;border:0;border-radius:14px;background:#ffffff14;color:inherit;font-size:14px}
+#mine{padding:4px 12px}#mine h3{margin:10px 2px 4px}
+</style>
+<script>
+(() => {
+  let lists = safeGet('tmx_lists', {}), active = null, plays = safeGet('tmx_plays', {});
+  const byId = id => state.items.find(i => i.id === id);
+  // naam se andaza: gaane ko suna nahi jaata
+  const MOODS = {
+    'Emotional': /sad|dard|judai|bewafa|alvida|tanha|broken|emotional|rula|yaad|channa|heart/i,
+    'Romantic': /love|pyar|pyaar|ishq|mohabbat|romantic|dil|sanam|tum hi/i,
+    'Party': /party|dance|dj|remix|nacho|club|beat|bhangra/i,
+    'Bhakti': /bhajan|aarti|chalisa|mantra|bhakti|shiv|ram |krishna|hanuman|jas geet/i,
+    'Chill': /lofi|lo-fi|chill|slowed|reverb|acoustic|instrumental|score|relax/i };
+  const text = i => (i.title || '') + ' ' + (i.artist || '') + ' ' + (i.folder || '');
+  const mood = i => Object.keys(MOODS).find(m => MOODS[m].test(text(i))) || '';
+  const artists = i => ((i.artist || '') + ',' + (String(i.title).split(' - ')[1] || '')).toLowerCase().split(/[,&]/).map(a => a.trim()).filter(a => a.length > 3);
+  const similar = (cur, pool) => {
+    const m = mood(cur), who = artists(cur);
+    return pool.filter(i => i.id !== cur.id).map(i => ({ i, s: (m && mood(i) === m ? 5 : 0) + (artists(i).some(a => who.includes(a)) ? 4 : 0)
+      + (i.folder === cur.folder ? 1 : 0) + Math.min(plays[i.id] || 0, 3) * .3 + Math.random() }))
+      .sort((a, b) => b.s - a.s).map(x => x.i);
+  };
+  const sync = syncQueueToNative;
+  syncQueueToNative = q => {
+    const c = curItem;
+    if (c && active && (lists[active] || []).includes(c.id)) q = lists[active].map(byId).filter(Boolean);
+    else if (c && c.type === 'audio') q = [c, ...similar(c, q)].slice(0, 300);
+    sync(q);
+  };
+  const play = playById;
+  playById = (id, web) => {
+    if (active && !(lists[active] || []).includes(id)) active = null;
+    plays[id] = (plays[id] || 0) + 1; safeSet('tmx_plays', plays);
+    safeSet('tmx_last', id);
+    play(id, web); draw();
+  };
+
+  const sheet = (title, options) => {
+    const d = document.createElement('div'); d.id = 'pick';
+    const box = d.appendChild(document.createElement('div'));
+    box.textContent = title;
+    options.forEach(([label, fn]) => { const b = box.appendChild(document.createElement('button')); b.textContent = label; b.onclick = () => { d.remove(); fn(); }; });
+    d.onclick = e => { if (e.target === d) d.remove(); };
+    document.body.appendChild(d);
+  };
+  const save = () => { safeSet('tmx_lists', lists); draw(); };
+  const menu = it => {
+    const url = it.contentUri || it.url || '', B = window.AndroidBridge, ext = (url && it.format || '').toLowerCase();
+    const opts = Object.keys(lists).map(n => ['Add: ' + n, () => { if (!lists[n].includes(it.id)) lists[n].push(it.id); save(); }]);
+    opts.push(['Nayi playlist banayein', () => { const n = (prompt('Playlist ka naam') || '').trim(); if (n) { lists[n] = [...(lists[n] || []), it.id]; save(); } }]);
+    if (B && B.changeFile && url.startsWith('content:')) {
+      opts.push(['Rename', () => { const n = (prompt('Naya naam', it.title) || '').trim(); if (n) B.changeFile(url, /\.\w{2,4}$/.test(n) || !ext ? n : n + '.' + ext); }]);
+      opts.push(['Delete', () => { if (confirm('"' + it.title + '" hamesha ke liye delete karein?')) B.changeFile(url, ''); }]);
+    }
+    sheet(it.title, opts);
+  };
+  document.addEventListener('contextmenu', e => {
+    const card = e.target.closest('.v-card');
+    const id = card && (String(card.getAttribute('onclick')).match(/playById\('(.*)'\)/) || [])[1];
+    const it = id && byId(id);
+    if (it) { e.preventDefault(); menu(it); }
+  });
+
+  const mine = document.createElement('div'); mine.id = 'mine';
+  document.getElementById('tab-home').appendChild(mine);
+  function draw() {
+    mine.innerHTML = '';
+    const add = (tag, label, fn) => { const el = mine.appendChild(document.createElement(tag)); el.textContent = label; if (fn) el.onclick = fn; };
+    const last = byId(safeGet('tmx_last', ''));
+    if (last && last.type === 'audio') {
+      add('h3', 'Aapke liye' + (mood(last) ? ': ' + mood(last) : ''));
+      similar(last, state.items.filter(i => i.type === 'audio')).slice(0, 5).forEach(i => add('button', '♫ ' + i.title, () => playById(i.id)));
+    }
+    if (Object.keys(lists).length) add('h3', 'Playlists');
+    Object.keys(lists).forEach(n => add('button', n + ' (' + lists[n].length + ')', () => sheet(n, [
+      ['Play', () => { const first = lists[n].find(byId); if (first) { active = n; playById(first); } }],
+      ...lists[n].map(byId).filter(Boolean).map(i => ['Hatayein: ' + i.title, () => { lists[n] = lists[n].filter(x => x !== i.id); save(); }]),
+      ['Playlist delete karein', () => { delete lists[n]; save(); }]])));
+  }
+  const home = renderHome;
+  renderHome = () => { home(); draw(); };
+  draw();
+})();
+</script>
 </body>
 </html>
