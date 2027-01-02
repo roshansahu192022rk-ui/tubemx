@@ -207,7 +207,7 @@ public class NativePlayerActivity extends Activity implements MainActivity.Playe
     private FrameLayout videoRoot;
     private FrameLayout surfaceHost;
     private SurfaceView surfaceView;
-    private TextureView textureView;
+    private GlVideoView textureView;
     private ExoPlayer boundPlayer = null;
     private boolean boundAudioOnly = false;
     private int boundSurfaceKind = 0; // 0:none, 1:SurfaceView, 2:TextureView
@@ -427,6 +427,124 @@ public class NativePlayerActivity extends Activity implements MainActivity.Playe
     // =========================================================================
     // 2. 8-FORMAT GRAPHICAL AUDIO EMBLEM VIEW (DISTINCT GRAPHIC PER FORMAT!)
     // =========================================================================
+    /** GPU renderer: decoder -> OES texture -> colour shader -> screen. Mode change = naya uniform, koi rebuild nahi. */
+    static class GlVideoView extends android.opengl.GLSurfaceView implements android.opengl.GLSurfaceView.Renderer {
+        interface Ready { void onSurface(android.view.Surface s); }
+        private final java.nio.FloatBuffer quad;
+        private final float[] st = new float[16];
+        private final Ready ready;
+        private volatile float[] mat = {1,0,0, 0,1,0, 0,0,1}, off = {0,0,0};
+        private volatile float sharp = 0f;
+        private android.graphics.SurfaceTexture tex;
+        private android.view.Surface surface;
+        private int program, texId, aPos, uSt, uMat, uOff, uSharp, uTexel, width = 1, height = 1;
+
+        GlVideoView(android.content.Context c, Ready r) {
+            super(c);
+            ready = r;
+            quad = java.nio.ByteBuffer.allocateDirect(32).order(java.nio.ByteOrder.nativeOrder()).asFloatBuffer();
+            quad.put(new float[]{-1,-1, 1,-1, -1,1, 1,1}).position(0);
+            setEGLContextClientVersion(2);
+            setRenderer(this);
+            setRenderMode(RENDERMODE_WHEN_DIRTY);
+        }
+
+        /** 4x5 Android ColorMatrix values (offsets 0..255). */
+        void setColor(float[] a, float sharpness) {
+            mat = new float[]{a[0],a[5],a[10], a[1],a[6],a[11], a[2],a[7],a[12]};
+            off = new float[]{a[4] / 255f, a[9] / 255f, a[14] / 255f};
+            sharp = sharpness;
+            requestRender();
+        }
+
+        private static int shader(int type, String src) {
+            int s = android.opengl.GLES20.glCreateShader(type);
+            android.opengl.GLES20.glShaderSource(s, src);
+            android.opengl.GLES20.glCompileShader(s);
+            return s;
+        }
+
+        @Override
+        public void onSurfaceCreated(javax.microedition.khronos.opengles.GL10 gl, javax.microedition.khronos.egl.EGLConfig cfg) {
+            program = android.opengl.GLES20.glCreateProgram();
+            android.opengl.GLES20.glAttachShader(program, shader(android.opengl.GLES20.GL_VERTEX_SHADER,
+                    "attribute vec2 p; uniform mat4 st; varying vec2 v;"
+                    + "void main(){ gl_Position=vec4(p,0.0,1.0); v=(st*vec4(p*0.5+0.5,0.0,1.0)).xy; }"));
+            android.opengl.GLES20.glAttachShader(program, shader(android.opengl.GLES20.GL_FRAGMENT_SHADER,
+                    "#extension GL_OES_EGL_image_external : require\n"
+                    + "precision mediump float; varying vec2 v; uniform samplerExternalOES t;"
+                    + "uniform mat3 m; uniform vec3 o; uniform float s; uniform vec2 px;"
+                    + "void main(){ vec3 c=texture2D(t,v).rgb;"
+                    + "if(s>0.0){ vec3 n=texture2D(t,v+vec2(px.x,0.0)).rgb+texture2D(t,v-vec2(px.x,0.0)).rgb"
+                    + "+texture2D(t,v+vec2(0.0,px.y)).rgb+texture2D(t,v-vec2(0.0,px.y)).rgb; c+=(c*4.0-n)*s; }"
+                    + "gl_FragColor=vec4(clamp(m*c+o,0.0,1.0),1.0); }"));
+            android.opengl.GLES20.glLinkProgram(program);
+            aPos = android.opengl.GLES20.glGetAttribLocation(program, "p");
+            uSt = android.opengl.GLES20.glGetUniformLocation(program, "st");
+            uMat = android.opengl.GLES20.glGetUniformLocation(program, "m");
+            uOff = android.opengl.GLES20.glGetUniformLocation(program, "o");
+            uSharp = android.opengl.GLES20.glGetUniformLocation(program, "s");
+            uTexel = android.opengl.GLES20.glGetUniformLocation(program, "px");
+            int[] ids = new int[1];
+            android.opengl.GLES20.glGenTextures(1, ids, 0);
+            texId = ids[0];
+            android.opengl.GLES20.glBindTexture(android.opengl.GLES11Ext.GL_TEXTURE_EXTERNAL_OES, texId);
+            android.opengl.GLES20.glTexParameteri(android.opengl.GLES11Ext.GL_TEXTURE_EXTERNAL_OES, android.opengl.GLES20.GL_TEXTURE_MIN_FILTER, android.opengl.GLES20.GL_LINEAR);
+            android.opengl.GLES20.glTexParameteri(android.opengl.GLES11Ext.GL_TEXTURE_EXTERNAL_OES, android.opengl.GLES20.GL_TEXTURE_MAG_FILTER, android.opengl.GLES20.GL_LINEAR);
+            tex = new android.graphics.SurfaceTexture(texId);
+            tex.setOnFrameAvailableListener(x -> requestRender());
+            final android.view.Surface fresh = new android.view.Surface(tex);
+            surface = fresh;
+            post(() -> ready.onSurface(fresh));
+        }
+
+        @Override
+        public void onSurfaceChanged(javax.microedition.khronos.opengles.GL10 gl, int w, int h) {
+            width = w; height = h;
+            android.opengl.GLES20.glViewport(0, 0, w, h);
+        }
+
+        @Override
+        public void onDrawFrame(javax.microedition.khronos.opengles.GL10 gl) {
+            tex.updateTexImage();
+            tex.getTransformMatrix(st);
+            android.opengl.GLES20.glUseProgram(program);
+            android.opengl.GLES20.glUniformMatrix4fv(uSt, 1, false, st, 0);
+            android.opengl.GLES20.glUniformMatrix3fv(uMat, 1, false, mat, 0);
+            android.opengl.GLES20.glUniform3fv(uOff, 1, off, 0);
+            android.opengl.GLES20.glUniform1f(uSharp, sharp);
+            android.opengl.GLES20.glUniform2f(uTexel, 1f / width, 1f / height);
+            android.opengl.GLES20.glEnableVertexAttribArray(aPos);
+            android.opengl.GLES20.glVertexAttribPointer(aPos, 2, android.opengl.GLES20.GL_FLOAT, false, 0, quad);
+            android.opengl.GLES20.glDrawArrays(android.opengl.GLES20.GL_TRIANGLE_STRIP, 0, 4);
+        }
+
+        android.view.Surface current() { return surface; }
+
+        @Override
+        protected void onDetachedFromWindow() {
+            super.onDetachedFromWindow();
+            if (surface != null) { surface.release(); surface = null; }
+            if (tex != null) tex.release();
+        }
+    }
+
+    /** Chalte hue equalizer bars (sirf active audio card par). */
+    static class EqBarsView extends View {
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        EqBarsView(Context c, int color) { super(c); paint.setColor(color); }
+        @Override
+        protected void onDraw(Canvas canvas) {
+            float w = getWidth() / 9f, h = getHeight();
+            double t = android.os.SystemClock.uptimeMillis() / 160.0;
+            for (int i = 0; i < 5; i++) {
+                float bar = h * (0.25f + 0.75f * (float) Math.abs(Math.sin(t + i * 1.3)));
+                canvas.drawRoundRect(new RectF(i * 2 * w, h - bar, i * 2 * w + w, h), w / 2, w / 2, paint);
+            }
+            postInvalidateDelayed(50);
+        }
+    }
+
     static class AudioEmblemView extends View {
         private int mode = MainActivity.FX_AUTO;
         private int accent = 0xFF818CF8;
@@ -1430,7 +1548,7 @@ public class NativePlayerActivity extends Activity implements MainActivity.Playe
         if (ep != null) {
             try {
                 if (surfaceView != null) ep.clearVideoSurfaceView(surfaceView);
-                if (textureView != null) ep.clearVideoTextureView(textureView);
+                
                 ep.clearVideoSurface();
             } catch (Exception ignored) {}
         }
@@ -1464,16 +1582,17 @@ public class NativePlayerActivity extends Activity implements MainActivity.Playe
             } else {
                 if (!forceRebind && boundSurfaceKind == 2 && textureView != null) {
                     applyTextureColorFilter(colorModeIdx);
-                    ep.setVideoTextureView(textureView);
+                    if (textureView.current() != null) ep.setVideoSurface(textureView.current());
                     updateVideoTransform();
                     return;
                 }
                 clearMountedSurface(ep);
-                textureView = new TextureView(this);
-                textureView.setOpaque(false);
+                textureView = new GlVideoView(this, ready -> {
+                    ExoPlayer p = getPlayer();
+                    if (p != null && colorModeIdx != 0) { p.setVideoSurface(ready); p.seekTo(p.getCurrentPosition()); }
+                });
                 surfaceHost.addView(textureView, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
                 boundSurfaceKind = 2;
-                ep.setVideoTextureView(textureView);
                 applyTextureColorFilter(colorModeIdx);
                 updateVideoTransform();
             }
@@ -1482,7 +1601,7 @@ public class NativePlayerActivity extends Activity implements MainActivity.Playe
 
     private void applyTextureColorFilter(int idx) {
         if (textureView == null) return;
-        if (idx == 0) { textureView.setLayerPaint(null); return; }
+        if (idx == 0) return;
         ColorMatrix cm = new ColorMatrix();
         switch (idx) {
             case 1: cm.set(new float[]{1.07f,-0.02f,-0.02f,0f,3f, -0.03f,1.17f,-0.03f,0f,3f, -0.03f,-0.02f,1.20f,0f,4f, 0f,0f,0f,1f,0f}); break;
@@ -1498,11 +1617,7 @@ public class NativePlayerActivity extends Activity implements MainActivity.Playe
                 cm.postConcat(new ColorMatrix(new float[]{1.22f,0f,0f,0f,-18f, 0f,1.22f,0f,0f,-18f, 0f,0f,1.22f,0f,-18f, 0f,0f,0f,1f,0f}));
                 break;
         }
-        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-        p.setColorFilter(new ColorMatrixColorFilter(cm));
-        // Official Android TextureView API — updates GPU TextureLayer paint cleanly with zero Surface rebuild!
-        textureView.setLayerPaint(p);
-        textureView.invalidate();
+        textureView.setColor(cm.getArray(), idx == 3 ? 0.18f : 0f);
     }
 
     private void updateVideoTransform() {
@@ -1615,6 +1730,14 @@ public class NativePlayerActivity extends Activity implements MainActivity.Playe
                 chk.setText("ACTIVE"); chk.setTextColor(Color.BLACK); chk.setTextSize(9.5f); chk.setTypeface(null, Typeface.BOLD);
                 chk.setPadding(dp(8), dp(3), dp(8), dp(3)); chk.setBackground(pillBg(accent, 10, 0));
                 row.addView(chk);
+                LinearLayout.LayoutParams eq = new LinearLayout.LayoutParams(dp(26), dp(22));
+                eq.leftMargin = dp(8);
+                row.addView(new EqBarsView(this, accent), eq);
+                GradientDrawable glow = new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
+                        new int[]{(accent & 0x00FFFFFF) | 0x66000000, 0x14FFFFFF});
+                glow.setCornerRadius(dp(16));
+                glow.setStroke(dp(1), accent);
+                row.setBackground(glow);
             }
 
             LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT);
